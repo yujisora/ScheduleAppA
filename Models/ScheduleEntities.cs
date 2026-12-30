@@ -105,7 +105,7 @@ namespace ScheduleApp.Models
 
     /// <summary>
     /// Represents one scheduled class slot in the 5-day grid.
-    /// Uses a composite key of (period_id, group_id, day_of_week, start_time).
+    /// Uses a composite key of (PeriodId, GroupId, DayOfWeek, StartTime).
     /// </summary>
     [Table("class_session")]
     public class ClassSession
@@ -131,7 +131,10 @@ namespace ScheduleApp.Models
         public int? TeacherId { get; set; }     // nullable; NULL for EMPTY and NEEDS_REVIEW
         public string RoomCode { get; set; }
 
+        [Column("status")]
         public string Status { get; set; }        // "ASSIGNED" | "NEEDS_REVIEW" | "EMPTY"
+
+        [Column("raw_cell_text")]
         public string RawCellText { get; set; }   // optional diagnostic text for review UI
 
         public virtual ClassGroup ClassGroup { get; set; }

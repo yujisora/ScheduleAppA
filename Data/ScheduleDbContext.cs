@@ -43,19 +43,19 @@ namespace ScheduleApp.Data
                 .WillCascadeOnDelete(false);
 
             modelBuilder.Entity<ClassSession>()
-                .HasRequired(s => s.Subject)
+                .HasOptional(s => s.Subject)
                 .WithMany()
                 .HasForeignKey(s => s.SubjectCode)
                 .WillCascadeOnDelete(false);
 
             modelBuilder.Entity<ClassSession>()
-                .HasRequired(s => s.Teacher)
+                .HasOptional(s => s.Teacher)
                 .WithMany()
                 .HasForeignKey(s => s.TeacherId)
                 .WillCascadeOnDelete(false);
 
             modelBuilder.Entity<ClassSession>()
-                .HasRequired(s => s.Room)
+                .HasOptional(s => s.Room)
                 .WithMany()
                 .HasForeignKey(s => s.RoomCode)
                 .WillCascadeOnDelete(false);
