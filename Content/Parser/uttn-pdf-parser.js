@@ -11,8 +11,9 @@ const DAY_HEADERS = [
     { day: 5, label: 'viernes' }
 ];
 
-const SUBJECT_CODE_RE = /^(?:INGL\d+|[A-Z]{5})$/;
-const SUBJECT_CODE_TOKEN_RE = /\b(?:INGL\d+|[A-Z]{5})\b/g;
+const SUBJECT_CODE_RE = /^(?:INGL\d+|PRIN\d+|[A-Z]{5})$/;
+const SUBJECT_CODE_TOKEN_RE = /\b(?:INGL\d+|PRIN\d+|[A-Z]{5})\b/g;
+const IGNORED_SUBJECT_CODES = new Set(['BDAVA']);
 
 function cleanText(text) {
     return (text || '').replace(/\s+/g, ' ').trim();
@@ -28,6 +29,7 @@ function normalizeTime(raw) {
 function normalizeSubjectCode(raw) {
     const code = cleanText(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!SUBJECT_CODE_RE.test(code)) return null;
+    if (IGNORED_SUBJECT_CODES.has(code)) return null;
     return code;
 }
 
@@ -85,6 +87,24 @@ function splitTeacherLegendEntries(rawText) {
     }
 
     return entries;
+}
+
+function splitSubjectLegendLine(line) {
+    const codePattern = /\b(INGL\d+|PRIN\d+|[A-Z]{5})\b/g;
+    const matches = [...line.matchAll(codePattern)];
+    if (matches.length === 0) return [];
+
+    const results = [];
+    for (let i = 0; i < matches.length; i++) {
+        const start = matches[i].index;
+        const code = normalizeSubjectCode(matches[i][1]);
+        const nextStart = i + 1 < matches.length ? matches[i + 1].index : line.length;
+        const name = cleanText(line.slice(start + matches[i][0].length, nextStart));
+        if (code && name) {
+            results.push({ code, name });
+        }
+    }
+    return results;
 }
 
 function parsePage(items, warnings, pageNum) {
@@ -166,7 +186,7 @@ function parsePage(items, warnings, pageNum) {
         }))
         .filter((slot, idx, arr) => idx === 0 || slot.label !== arr[idx - 1].label);
 
-    // 3. Legends (teachers and subjects) - delimiter-based teachers + row-grouped subjects
+    // 3. Legends (teachers and subjects) - delimiter-based teachers + column-aware subjects
     const teachers = [];
     const subjects = [];
 
@@ -179,6 +199,10 @@ function parsePage(items, warnings, pageNum) {
         asigHeader ? asigHeader.transform[5] : -Infinity
     );
     const legendBottomY = footerLine ? footerLine.y : -9999;
+
+    const splitX = (profHeader && asigHeader)
+        ? (profHeader.transform[4] + asigHeader.transform[4]) / 2
+        : 300;
 
     if (Number.isFinite(legendTopY)) {
         const legendItems = items.filter(i => {
@@ -203,26 +227,20 @@ function parsePage(items, warnings, pageNum) {
             }
         }
 
-        // Subjects: keep row-grouped parsing so course titles and wrapped lines stay intact
-        const splitX = (profHeader && asigHeader)
-            ? (profHeader.transform[4] + asigHeader.transform[4]) / 2
-            : 300;
+        // Subjects: parse left and right legend columns separately and split merged codes
+        const subjectBuckets = Number.isFinite(splitX)
+            ? [
+                legendItems.filter(i => i.transform[4] < splitX),
+                legendItems.filter(i => i.transform[4] >= splitX)
+            ]
+            : [legendItems];
 
-        const legendRows = groupItemsByRow(legendItems, 4);
-        const columnRowSets = [
-            legendRows
-                .map(r => ({ y: r.y, items: r.items.filter(i => i.transform[4] < splitX) }))
-                .filter(r => r.items.length > 0),
-            legendRows
-                .map(r => ({ y: r.y, items: r.items.filter(i => i.transform[4] >= splitX) }))
-                .filter(r => r.items.length > 0)
-        ];
-
-        for (const colRows of columnRowSets) {
+        for (const bucket of subjectBuckets) {
+            const bucketRows = groupItemsByRow(bucket, 4);
             let inSubjects = false;
             let currentSubject = null;
 
-            for (const r of colRows) {
+            for (const r of bucketRows) {
                 const line = cleanText(r.items.map(i => i.str).join(' '));
                 if (!line) continue;
 
@@ -238,14 +256,12 @@ function parsePage(items, warnings, pageNum) {
                 }
                 if (!inSubjects) continue;
 
-                const m = line.match(/^(INGL\d+|[A-Z]{3,10})\s+(.+)$/i);
-                if (m) {
-                    const code = normalizeSubjectCode(m[1]) || cleanText(m[1]).toUpperCase();
-                    const name = cleanText(m[2]);
-                    if (code && name) {
-                        currentSubject = { code, name };
-                        subjects.push(currentSubject);
+                const entries = splitSubjectLegendLine(line);
+                if (entries.length > 0) {
+                    for (const entry of entries) {
+                        subjects.push(entry);
                     }
+                    currentSubject = entries[entries.length - 1];
                 } else if (currentSubject) {
                     currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
                 }
@@ -253,7 +269,7 @@ function parsePage(items, warnings, pageNum) {
         }
     }
 
-    // 4. Extract sessions using actual row Y bands between consecutive time labels
+    // 4. Extract sessions for every (day, timeSlot) cell in the grid
     const sessions = [];
     const legendCodes = new Set(subjects.map(s => s.code));
 
@@ -284,24 +300,46 @@ function parsePage(items, warnings, pageNum) {
                         .join(' ')
                 );
 
-                if (!cellText) continue;
-
-                // Teacher ID: 1-2 digits inside parentheses
-                const teacherMatch = cellText.match(/\((\d{1,2})\)/);
-                if (!teacherMatch) continue;
-                const teacherId = parseInt(teacherMatch[1], 10);
-
                 const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3})\b/i);
-                const tokens = (cellText.toUpperCase().match(SUBJECT_CODE_TOKEN_RE) || [])
+                const room = roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : null;
+
+                if (!cellText) {
+                    sessions.push({
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        endTime,
+                        subjectCode: '',
+                        teacherId: null,
+                        room,
+                        status: 'EMPTY',
+                        rawCellText: null
+                    });
+                    continue;
+                }
+
+                // Teacher ID: 1-3 digits inside parentheses
+                const teacherMatch = cellText.match(/\((\d{1,3})\)/);
+                const teacherId = teacherMatch ? parseInt(teacherMatch[1], 10) : null;
+
+                const rawTokens = (cellText.toUpperCase().match(SUBJECT_CODE_TOKEN_RE) || [])
+                    .map(t => cleanText(t).toUpperCase().replace(/[^A-Z0-9]/g, ''));
+
+                const validTokens = rawTokens
                     .map(normalizeSubjectCode)
                     .filter(Boolean);
 
-                const subjectCode =
-                    tokens.find(tok => legendCodes.size === 0 || legendCodes.has(tok)) ||
-                    tokens[0] ||
-                    null;
+                const hasIgnoredOnly = rawTokens.length > 0 &&
+                    validTokens.length === 0 &&
+                    rawTokens.every(t => IGNORED_SUBJECT_CODES.has(t));
 
-                if (!subjectCode) continue;
+                const subjectCode = hasIgnoredOnly
+                    ? null
+                    : (validTokens.find(tok => legendCodes.has(tok)) || validTokens[0] || null);
+
+                const status = (subjectCode !== null && teacherId !== null && legendCodes.has(subjectCode))
+                    ? 'ASSIGNED'
+                    : 'NEEDS_REVIEW';
 
                 sessions.push({
                     groupId,
@@ -310,7 +348,9 @@ function parsePage(items, warnings, pageNum) {
                     endTime,
                     subjectCode,
                     teacherId,
-                    room: roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : null
+                    room,
+                    status,
+                    rawCellText: cellText
                 });
             }
         }
@@ -364,16 +404,16 @@ export async function parseSchedulePdf(file, onProgress) {
             tutorName: parsed.group.tutorName ?? prevGroup?.tutorName ?? null
         });
 
-        // Teachers: require valid id (1-2 digits) and non-empty name; keep longest name
+        // Teachers: require valid id (1-999) and non-empty name; keep longest name
         for (const t of parsed.teachers) {
-            if (!Number.isInteger(t.id) || t.id < 0 || t.id > 99 || !t.name) continue;
+            if (!Number.isInteger(t.id) || t.id <= 0 || t.id > 999 || !t.name) continue;
             const prev = teachersMap.get(t.id);
             if (!prev || t.name.length > prev.name.length) {
                 teachersMap.set(t.id, { id: t.id, name: t.name });
             }
         }
 
-        // Subjects: require valid code (5 letters or INGL[X]) and non-empty name; keep longest name
+        // Subjects: require valid code (5 letters, INGL[X], or PRIN[X]) and non-empty name; keep longest name
         for (const sub of parsed.subjects) {
             const code = normalizeSubjectCode(sub.code);
             if (!code || !sub.name) continue;
@@ -383,16 +423,20 @@ export async function parseSchedulePdf(file, onProgress) {
             }
         }
 
-        // Sessions: require non-empty groupId, valid subjectCode, valid teacherId
+        // Sessions: preserve EMPTY ("") and NEEDS_REVIEW (null) slots for full-grid visibility
         for (const s of parsed.sessions) {
-            const code = normalizeSubjectCode(s.subjectCode);
-            if (!s.groupId || !code || !Number.isInteger(s.teacherId) || s.teacherId < 0 || s.teacherId > 99) {
-                continue;
-            }
+            if (!s.groupId) continue;
+
+            const isEmpty = s.status === 'EMPTY' || s.subjectCode === '';
+            const code = isEmpty ? '' : normalizeSubjectCode(s.subjectCode);
+            const validTeacher = Number.isInteger(s.teacherId) && s.teacherId > 0 && s.teacherId <= 999;
+
             sessions.push({
                 ...s,
-                subjectCode: code,
-                room: s.room || null
+                subjectCode: isEmpty ? '' : code,
+                teacherId: validTeacher ? s.teacherId : null,
+                room: s.room || null,
+                status: isEmpty ? 'EMPTY' : (s.status || 'NEEDS_REVIEW')
             });
         }
     }

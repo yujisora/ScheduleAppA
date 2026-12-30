@@ -70,6 +70,14 @@
         saveBtn.disabled = true;
         statusText.textContent = 'Saving to SQL Server...';
 
+        const subjectSet = new Set(parsedSchedule.subjects.map(s => s.code.toUpperCase()));
+        const missingCodes = [...new Set(
+            parsedSchedule.sessions
+                .map(s => s.subjectCode.toUpperCase())
+                .filter(code => !subjectSet.has(code))
+        )];
+        console.log('Subjects count:', subjectSet.size, 'Missing codes:', missingCodes);
+
         const res = await fetch('@Url.Action("Schedule", "Import")', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

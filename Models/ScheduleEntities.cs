@@ -14,6 +14,9 @@ namespace ScheduleApp.Models
         [Key]
         [Column("id")]
         [StringLength(10)]
+        /// <summary>
+        /// Represents the period ID (for example, "2026-3") without database auto-increment.
+        /// </summary>
         public string Id { get; set; }
 
         [Required]
@@ -107,52 +110,21 @@ namespace ScheduleApp.Models
     [Table("class_session")]
     public class ClassSession
     {
-        [Key]
-        [Column("period_id", Order = 0)]
-        [StringLength(10)]
         public string PeriodId { get; set; }
-
-        [Key]
-        [Column("group_id", Order = 1)]
-        [StringLength(10)]
         public string GroupId { get; set; }
 
         /// <summary>
         /// Gets or sets the day of week (1 = Monday through 5 = Friday).
         /// </summary>
-        [Key]
-        [Column("day_of_week", Order = 2)]
-        public short DayOfWeek { get; set; }
-
-        [Key]
-        [Column("start_time", Order = 3)]
+        public byte DayOfWeek { get; set; }
         public TimeSpan StartTime { get; set; }
-
-        [Column("end_time")]
         public TimeSpan EndTime { get; set; }
 
-        [Required]
-        [Column("subject_code")]
-        [StringLength(10)]
-        public string SubjectCode { get; set; }
-
-        [Column("teacher_id")]
-        public int TeacherId { get; set; }
-
-        [Required]
-        [Column("room_code")]
-        [StringLength(10)]
+        public string SubjectCode { get; set; } // nullable; NULL for EMPTY and NEEDS_REVIEW
+        public int? TeacherId { get; set; }     // nullable; NULL for EMPTY and NEEDS_REVIEW
         public string RoomCode { get; set; }
 
-        public virtual ClassGroup ClassGroup { get; set; }
-
-        [ForeignKey(nameof(SubjectCode))]
-        public virtual Subject Subject { get; set; }
-
-        [ForeignKey(nameof(TeacherId))]
-        public virtual Teacher Teacher { get; set; }
-
-        [ForeignKey(nameof(RoomCode))]
-        public virtual Room Room { get; set; }
+        public string Status { get; set; }        // "ASSIGNED" | "NEEDS_REVIEW" | "EMPTY"
+        public string RawCellText { get; set; }   // optional diagnostic text for review UI
     }
 }

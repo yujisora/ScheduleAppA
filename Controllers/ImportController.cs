@@ -15,6 +15,12 @@ namespace ScheduleApp.Controllers
     /// </summary>
     public class ImportController : Controller
     {
+        private static readonly HashSet<string> IgnoredSubjectCodes =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "BDAVA"
+            };
+
         // GET: Import
         public ActionResult Index()
         {
@@ -75,10 +81,10 @@ namespace ScheduleApp.Controllers
             int skippedCount = 0;
             var skipReasons = new Dictionary<string, int>(StringComparer.Ordinal)
             {
-                ["missingGroupOrSubject"] = 0,
-                ["missingRoom"] = 0,
+                ["missingGroup"] = 0,
+                ["missingSubjectFk"] = 0,
+                ["missingTeacherFk"] = 0,
                 ["invalidDay"] = 0,
-                ["missingTeacher"] = 0,
                 ["invalidTime"] = 0,
                 ["duplicateSlot"] = 0
             };
@@ -121,12 +127,13 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
-                    // 3. Upsert subjects
+                    // 3. Upsert subjects (skip ignored junk codes so they never enter dbo.subject)
                     var existingSubjects = db.Subjects.ToDictionary(s => s.Code, StringComparer.OrdinalIgnoreCase);
                     foreach (var sub in dto.Subjects ?? new List<SubjectImportDto>())
                     {
                         string code = Truncate(CollapseSpaces(sub.Code).ToUpperInvariant(), 10);
-                        if (string.IsNullOrWhiteSpace(code)) continue;
+                        if (string.IsNullOrWhiteSpace(code) || IgnoredSubjectCodes.Contains(code)) continue;
+
                         string name = Truncate(CollapseSpaces(sub.Name), 80);
                         if (string.IsNullOrWhiteSpace(name)) name = code;
 
@@ -215,30 +222,21 @@ namespace ScheduleApp.Controllers
 
                     db.SaveChanges();
 
-                    // 6. Insert deduplicated sessions
+                    // 6. Insert full-grid sessions (ASSIGNED, NEEDS_REVIEW, EMPTY)
                     var seenKeys = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var s in dto.Sessions)
                     {
                         string groupId = Truncate(CollapseSpaces(s.GroupId).ToUpperInvariant(), 10);
-                        string subjectCode = Truncate(CollapseSpaces(s.SubjectCode).ToUpperInvariant(), 10);
-                        string roomCode = NormalizeRoomCode(s.Room);
+                        if (string.IsNullOrWhiteSpace(groupId))
+                        {
+                            skippedCount++; skipReasons["missingGroup"]++; continue;
+                        }
 
-                        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(subjectCode))
-                        {
-                            skippedCount++; skipReasons["missingGroupOrSubject"]++; continue;
-                        }
-                        if (string.IsNullOrWhiteSpace(roomCode))
-                        {
-                            roomCode = fallbackRoom;
-                        }
                         if (s.DayOfWeek < 1 || s.DayOfWeek > 5)
                         {
                             skippedCount++; skipReasons["invalidDay"]++; continue;
                         }
-                        if (!existingTeachers.ContainsKey(s.TeacherId))
-                        {
-                            skippedCount++; skipReasons["missingTeacher"]++; continue;
-                        }
+
                         if (!TimeSpan.TryParse(s.StartTime, out TimeSpan startTime) ||
                             !TimeSpan.TryParse(s.EndTime, out TimeSpan endTime) ||
                             endTime <= startTime)
@@ -252,6 +250,61 @@ namespace ScheduleApp.Controllers
                             skippedCount++; skipReasons["duplicateSlot"]++; continue;
                         }
 
+                        string roomCode = NormalizeRoomCode(s.Room);
+                        if (string.IsNullOrWhiteSpace(roomCode))
+                        {
+                            roomCode = fallbackRoom;
+                        }
+
+                        bool isEmpty = string.Equals(s.Status, "EMPTY", StringComparison.OrdinalIgnoreCase) ||
+                                       s.SubjectCode == string.Empty;
+
+                        if (isEmpty)
+                        {
+                            db.ClassSessions.Add(new ClassSession
+                            {
+                                PeriodId = periodId,
+                                GroupId = groupId,
+                                DayOfWeek = s.DayOfWeek,
+                                StartTime = startTime,
+                                EndTime = endTime,
+                                SubjectCode = null,
+                                TeacherId = null,
+                                RoomCode = roomCode,
+                                Status = "EMPTY",
+                                RawCellText = null
+                            });
+                            importedCount++;
+                            continue;
+                        }
+
+                        string rawCode = string.IsNullOrWhiteSpace(s.SubjectCode)
+                            ? null
+                            : Truncate(CollapseSpaces(s.SubjectCode).ToUpperInvariant(), 10);
+
+                        bool isIgnored = rawCode != null && IgnoredSubjectCodes.Contains(rawCode);
+                        string validSubjectCode = (!isIgnored && rawCode != null && existingSubjects.ContainsKey(rawCode))
+                            ? rawCode
+                            : null;
+
+                        if (validSubjectCode == null)
+                        {
+                            skipReasons["missingSubjectFk"]++;
+                        }
+
+                        int? validTeacherId = (s.TeacherId.HasValue && existingTeachers.ContainsKey(s.TeacherId.Value))
+                            ? s.TeacherId.Value
+                            : (int?)null;
+
+                        if (s.TeacherId.HasValue && validTeacherId == null)
+                        {
+                            skipReasons["missingTeacherFk"]++;
+                        }
+
+                        string status = (validSubjectCode != null && validTeacherId != null)
+                            ? "ASSIGNED"
+                            : "NEEDS_REVIEW";
+
                         db.ClassSessions.Add(new ClassSession
                         {
                             PeriodId = periodId,
@@ -259,9 +312,11 @@ namespace ScheduleApp.Controllers
                             DayOfWeek = s.DayOfWeek,
                             StartTime = startTime,
                             EndTime = endTime,
-                            SubjectCode = subjectCode,
-                            TeacherId = s.TeacherId,
-                            RoomCode = roomCode
+                            SubjectCode = validSubjectCode,
+                            TeacherId = validTeacherId,
+                            RoomCode = roomCode,
+                            Status = status,
+                            RawCellText = Truncate(CollapseSpaces(s.RawCellText), 255)
                         });
                         importedCount++;
                     }
@@ -393,7 +448,7 @@ namespace ScheduleApp.Controllers
         public string GroupId { get; set; }
 
         [JsonProperty("dayOfWeek")]
-        public short DayOfWeek { get; set; }
+        public byte DayOfWeek { get; set; }
 
         [JsonProperty("startTime")]
         public string StartTime { get; set; }
@@ -405,9 +460,15 @@ namespace ScheduleApp.Controllers
         public string SubjectCode { get; set; }
 
         [JsonProperty("teacherId")]
-        public int TeacherId { get; set; }
+        public int? TeacherId { get; set; }
 
         [JsonProperty("room")]
         public string Room { get; set; }
+
+        [JsonProperty("status")]
+        public string Status { get; set; }
+
+        [JsonProperty("rawCellText")]
+        public string RawCellText { get; set; }
     }
 }
