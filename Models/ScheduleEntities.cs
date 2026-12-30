@@ -144,7 +144,6 @@ namespace ScheduleApp.Models
         [StringLength(10)]
         public string RoomCode { get; set; }
 
-        [ForeignKey("PeriodId, GroupId")]
         public virtual ClassGroup ClassGroup { get; set; }
 
         [ForeignKey(nameof(SubjectCode))]
