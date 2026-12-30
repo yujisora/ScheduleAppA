@@ -23,8 +23,37 @@ namespace ScheduleApp.Controllers
 
         // POST: Import/Schedule
         [HttpPost]
-        public ActionResult Schedule(ScheduleImportDto dto)
+        public ActionResult Schedule()
         {
+            if (Request.ContentLength <= 0 || Request.ContentLength > 25 * 1024 * 1024)
+            {
+                Response.StatusCode = 400;
+                return Json(new { error = "Invalid or oversized JSON payload." });
+            }
+
+            if (Request.ContentType == null ||
+                Request.ContentType.IndexOf("application/json", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                Response.StatusCode = 415;
+                return Json(new { error = "Content-Type must be application/json." });
+            }
+
+            ScheduleImportDto dto;
+            try
+            {
+                Request.InputStream.Position = 0;
+                using (var reader = new System.IO.StreamReader(Request.InputStream, System.Text.Encoding.UTF8))
+                {
+                    string rawJson = reader.ReadToEnd();
+                    dto = JsonConvert.DeserializeObject<ScheduleImportDto>(rawJson);
+                }
+            }
+            catch (Exception ex)
+            {
+                Response.StatusCode = 400;
+                return Json(new { error = "Invalid JSON: " + ex.Message });
+            }
+
             if (dto == null || dto.Sessions == null || dto.Sessions.Count == 0)
             {
                 Response.StatusCode = 400;
@@ -44,6 +73,15 @@ namespace ScheduleApp.Controllers
 
             int importedCount = 0;
             int skippedCount = 0;
+            var skipReasons = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["missingGroupOrSubject"] = 0,
+                ["missingRoom"] = 0,
+                ["invalidDay"] = 0,
+                ["missingTeacher"] = 0,
+                ["invalidTime"] = 0,
+                ["duplicateSlot"] = 0
+            };
 
             try
             {
@@ -72,7 +110,8 @@ namespace ScheduleApp.Controllers
 
                         if (existingTeachers.TryGetValue(t.Id, out var teacher))
                         {
-                            teacher.Name = name;
+                            if (name.Length > (teacher.Name ?? string.Empty).Length)
+                                teacher.Name = name;
                         }
                         else
                         {
@@ -93,7 +132,8 @@ namespace ScheduleApp.Controllers
 
                         if (existingSubjects.TryGetValue(code, out var subject))
                         {
-                            subject.Name = name;
+                            if (name.Length > (subject.Name ?? string.Empty).Length)
+                                subject.Name = name;
                         }
                         else
                         {
@@ -117,17 +157,28 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
-                    // 5. Upsert groups and replace their sessions per group
-                    var groupsInPayload = dto.Groups ?? new List<GroupImportDto>();
-                    var groupMap = groupsInPayload.ToDictionary(
-                        g => Truncate(CollapseSpaces(g.Id).ToUpperInvariant(), 10),
-                        g => Truncate(CollapseSpaces(g.TutorName), 80),
-                        StringComparer.OrdinalIgnoreCase);
+                    // 5. Upsert groups safely (no ToDictionary crash on duplicates)
+                    var groupMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var g in dto.Groups ?? new List<GroupImportDto>())
+                    {
+                        string gid = Truncate(CollapseSpaces(g.Id).ToUpperInvariant(), 10);
+                        if (string.IsNullOrWhiteSpace(gid)) continue;
+                        string tutor = Truncate(CollapseSpaces(g.TutorName), 80);
 
-                    foreach (string groupId in dto.Sessions
+                        if (!groupMap.TryGetValue(gid, out string prevTutor) ||
+                            (tutor?.Length ?? 0) > (prevTutor?.Length ?? 0))
+                        {
+                            groupMap[gid] = tutor;
+                        }
+                    }
+
+                    var targetGroups = dto.Sessions
                         .Select(s => Truncate(CollapseSpaces(s.GroupId).ToUpperInvariant(), 10))
                         .Where(id => !string.IsNullOrWhiteSpace(id))
-                        .Distinct(StringComparer.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    foreach (string groupId in targetGroups)
                     {
                         var group = db.ClassGroups.Find(periodId, groupId);
                         groupMap.TryGetValue(groupId, out string tutorName);
@@ -142,11 +193,13 @@ namespace ScheduleApp.Controllers
                             };
                             db.ClassGroups.Add(group);
                         }
-                        else if (!string.IsNullOrWhiteSpace(tutorName))
+                        else if (!string.IsNullOrWhiteSpace(tutorName) &&
+                                 tutorName.Length > (group.TutorName ?? string.Empty).Length)
                         {
                             group.TutorName = tutorName;
                         }
 
+                        // Replace per-group sessions for idempotent re-imports
                         var oldSessions = db.ClassSessions
                             .Where(s => s.PeriodId == periodId && s.GroupId == groupId)
                             .ToList();
@@ -163,24 +216,33 @@ namespace ScheduleApp.Controllers
                         string subjectCode = Truncate(CollapseSpaces(s.SubjectCode).ToUpperInvariant(), 10);
                         string roomCode = NormalizeRoomCode(s.Room);
 
-                        if (string.IsNullOrWhiteSpace(groupId) ||
-                            string.IsNullOrWhiteSpace(subjectCode) ||
-                            string.IsNullOrWhiteSpace(roomCode) ||
-                            s.DayOfWeek < 1 || s.DayOfWeek > 5 ||
-                            !existingTeachers.ContainsKey(s.TeacherId) ||
-                            !TimeSpan.TryParse(s.StartTime, out TimeSpan startTime) ||
+                        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(subjectCode))
+                        {
+                            skippedCount++; skipReasons["missingGroupOrSubject"]++; continue;
+                        }
+                        if (string.IsNullOrWhiteSpace(roomCode))
+                        {
+                            skippedCount++; skipReasons["missingRoom"]++; continue;
+                        }
+                        if (s.DayOfWeek < 1 || s.DayOfWeek > 5)
+                        {
+                            skippedCount++; skipReasons["invalidDay"]++; continue;
+                        }
+                        if (!existingTeachers.ContainsKey(s.TeacherId))
+                        {
+                            skippedCount++; skipReasons["missingTeacher"]++; continue;
+                        }
+                        if (!TimeSpan.TryParse(s.StartTime, out TimeSpan startTime) ||
                             !TimeSpan.TryParse(s.EndTime, out TimeSpan endTime) ||
                             endTime <= startTime)
                         {
-                            skippedCount++;
-                            continue;
+                            skippedCount++; skipReasons["invalidTime"]++; continue;
                         }
 
                         string key = $"{periodId}|{groupId}|{s.DayOfWeek}|{startTime}";
                         if (!seenKeys.Add(key))
                         {
-                            skippedCount++;
-                            continue;
+                            skippedCount++; skipReasons["duplicateSlot"]++; continue;
                         }
 
                         db.ClassSessions.Add(new ClassSession
@@ -205,7 +267,8 @@ namespace ScheduleApp.Controllers
                 {
                     periodId,
                     sessionsImported = importedCount,
-                    skippedCount
+                    skippedCount,
+                    skipReasons
                 });
             }
             catch (Exception ex)
