@@ -110,14 +110,21 @@ namespace ScheduleApp.Models
     [Table("class_session")]
     public class ClassSession
     {
+        [Key, Column(Order = 0)]
         public string PeriodId { get; set; }
+
+        [Key, Column(Order = 1)]
         public string GroupId { get; set; }
 
         /// <summary>
         /// Gets or sets the day of week (1 = Monday through 5 = Friday).
         /// </summary>
+        [Key, Column(Order = 2)]
         public byte DayOfWeek { get; set; }
+
+        [Key, Column(Order = 3)]
         public TimeSpan StartTime { get; set; }
+
         public TimeSpan EndTime { get; set; }
 
         public string SubjectCode { get; set; } // nullable; NULL for EMPTY and NEEDS_REVIEW
@@ -126,5 +133,10 @@ namespace ScheduleApp.Models
 
         public string Status { get; set; }        // "ASSIGNED" | "NEEDS_REVIEW" | "EMPTY"
         public string RawCellText { get; set; }   // optional diagnostic text for review UI
+
+        public virtual ClassGroup ClassGroup { get; set; }
+        public virtual Subject Subject { get; set; }
+        public virtual Teacher Teacher { get; set; }
+        public virtual Room Room { get; set; }
     }
 }
