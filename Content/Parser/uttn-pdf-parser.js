@@ -3,20 +3,22 @@ import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build
 pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const DAY_HEADERS = [
-    { day: 1, label: 'lunes' },
-    { day: 2, label: 'martes' },
-    { day: 3, label: 'miércoles' },
-    { day: 4, label: 'jueves' },
-    { day: 5, label: 'viernes' }
-];
-
 const SUBJECT_CODE_RE = /^(?:INGL\d+|PRIN\d+|[A-Z]{5})$/;
 const SUBJECT_CODE_TOKEN_RE = /\b(?:INGL\d+|PRIN\d+|[A-Z]{5})\b/g;
 const IGNORED_SUBJECT_CODES = new Set(['BDAVA']);
 
 function cleanText(text) {
     return (text || '').replace(/\s+/g, ' ').trim();
+}
+
+function stripAccents(text) {
+    return (text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function isNoiseLine(line) {
+    return /^(Grupo:|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rcoles|Jueves|Viernes)\b/i.test(line)
+        || /^\d{1,2}\/\d{1,2}\/\d{4}/.test(line)
+        || /^[\W_]+$/.test(line);
 }
 
 function normalizeTime(raw) {
@@ -27,7 +29,7 @@ function normalizeTime(raw) {
 }
 
 function normalizeSubjectCode(raw) {
-    const code = cleanText(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const code = stripAccents(cleanText(raw)).toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!SUBJECT_CODE_RE.test(code)) return null;
     if (IGNORED_SUBJECT_CODES.has(code)) return null;
     return code;
@@ -49,21 +51,6 @@ function groupItemsByRow(items, tolerance = 4) {
         r.items.sort((a, b) => a.transform[4] - b.transform[4]);
     }
     return rows;
-}
-
-function clusterByX(items, tolerance = 25) {
-    const clusters = [];
-    for (const item of items) {
-        const x = item.transform[4];
-        let cluster = clusters.find(c => Math.abs(c.x - x) <= tolerance);
-        if (!cluster) {
-            cluster = { x, items: [] };
-            clusters.push(cluster);
-        }
-        cluster.items.push(item);
-    }
-    clusters.sort((a, b) => a.x - b.x);
-    return clusters;
 }
 
 function splitTeacherLegendEntries(rawText) {
@@ -90,8 +77,9 @@ function splitTeacherLegendEntries(rawText) {
 }
 
 function splitSubjectLegendLine(line) {
+    const normalizedForMatch = stripAccents(line).toUpperCase();
     const codePattern = /\b(INGL\d+|PRIN\d+|[A-Z]{5})\b/g;
-    const matches = [...line.matchAll(codePattern)];
+    const matches = [...normalizedForMatch.matchAll(codePattern)];
     if (matches.length === 0) return [];
 
     const results = [];
@@ -99,12 +87,36 @@ function splitSubjectLegendLine(line) {
         const start = matches[i].index;
         const code = normalizeSubjectCode(matches[i][1]);
         const nextStart = i + 1 < matches.length ? matches[i + 1].index : line.length;
-        const name = cleanText(line.slice(start + matches[i][0].length, nextStart));
-        if (code && name) {
+        const rawSlice = line.slice(start + matches[i][0].length, nextStart);
+        const name = cleanText(rawSlice.replace(/^[\s:\-–—]+/, ''));
+        if (code && name && !isNoiseLine(name)) {
             results.push({ code, name });
         }
     }
     return results;
+}
+
+function getSubjectColumnBands(items, legendTopY, legendBottomY) {
+    const headers = items
+        .filter(i => /^Asignaturas:/i.test(cleanText(i.str)))
+        .map(i => ({ x: i.transform[4], y: i.transform[5] }))
+        .sort((a, b) => a.x - b.x);
+
+    if (headers.length >= 2) {
+        const bands = [];
+        for (let i = 0; i < headers.length; i++) {
+            const left = i === 0 ? -Infinity : (headers[i - 1].x + headers[i].x) / 2;
+            const right = i + 1 < headers.length ? (headers[i].x + headers[i + 1].x) / 2 : Infinity;
+            bands.push({ left, right, topY: headers[i].y + 4, bottomY: legendBottomY });
+        }
+        return bands;
+    }
+
+    const fallbackX = headers.length === 1 ? headers[0].x : 300;
+    return [
+        { left: -Infinity, right: fallbackX, topY: legendTopY + 4, bottomY: legendBottomY },
+        { left: fallbackX, right: Infinity, topY: legendTopY + 4, bottomY: legendBottomY }
+    ];
 }
 
 function parsePage(items, warnings, pageNum) {
@@ -186,7 +198,7 @@ function parsePage(items, warnings, pageNum) {
         }))
         .filter((slot, idx, arr) => idx === 0 || slot.label !== arr[idx - 1].label);
 
-    // 3. Legends (teachers and subjects) - delimiter-based teachers + column-aware subjects
+    // 3. Legends (teachers and subjects)
     const teachers = [];
     const subjects = [];
 
@@ -199,10 +211,6 @@ function parsePage(items, warnings, pageNum) {
         asigHeader ? asigHeader.transform[5] : -Infinity
     );
     const legendBottomY = footerLine ? footerLine.y : -9999;
-
-    const splitX = (profHeader && asigHeader)
-        ? (profHeader.transform[4] + asigHeader.transform[4]) / 2
-        : 300;
 
     if (Number.isFinite(legendTopY)) {
         const legendItems = items.filter(i => {
@@ -227,22 +235,22 @@ function parsePage(items, warnings, pageNum) {
             }
         }
 
-        // Subjects: parse left and right legend columns separately and split merged codes
-        const subjectBuckets = Number.isFinite(splitX)
-            ? [
-                legendItems.filter(i => i.transform[4] < splitX),
-                legendItems.filter(i => i.transform[4] >= splitX)
-            ]
-            : [legendItems];
+        // Subjects: isolate each column band so adjacent columns never bleed
+        const bands = getSubjectColumnBands(items, legendTopY, legendBottomY);
+        for (const band of bands) {
+            const bandItems = legendItems.filter(i => {
+                const x = i.transform[4];
+                const y = i.transform[5];
+                return x >= band.left && x < band.right && y <= band.topY && y > band.bottomY;
+            });
 
-        for (const bucket of subjectBuckets) {
-            const bucketRows = groupItemsByRow(bucket, 4);
+            const bucketRows = groupItemsByRow(bandItems, 4);
             let inSubjects = false;
             let currentSubject = null;
 
             for (const r of bucketRows) {
                 const line = cleanText(r.items.map(i => i.str).join(' '));
-                if (!line) continue;
+                if (!line || isNoiseLine(line)) continue;
 
                 if (/^Profesores:/i.test(line)) {
                     inSubjects = false;
@@ -262,7 +270,7 @@ function parsePage(items, warnings, pageNum) {
                         subjects.push(entry);
                     }
                     currentSubject = entries[entries.length - 1];
-                } else if (currentSubject) {
+                } else if (currentSubject && line.length <= 60) {
                     currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
                 }
             }
@@ -322,7 +330,7 @@ function parsePage(items, warnings, pageNum) {
                 const teacherMatch = cellText.match(/\((\d{1,3})\)/);
                 const teacherId = teacherMatch ? parseInt(teacherMatch[1], 10) : null;
 
-                const rawTokens = (cellText.toUpperCase().match(SUBJECT_CODE_TOKEN_RE) || [])
+                const rawTokens = (stripAccents(cellText).toUpperCase().match(SUBJECT_CODE_TOKEN_RE) || [])
                     .map(t => cleanText(t).toUpperCase().replace(/[^A-Z0-9]/g, ''));
 
                 const validTokens = rawTokens
