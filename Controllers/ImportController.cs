@@ -25,7 +25,7 @@ namespace ScheduleApp.Controllers
             };
 
         private static readonly string[] TimeFormats =
-        {
+                {
             @"h\:mm",
             @"hh\:mm",
             @"h\:mm\:ss",
@@ -84,9 +84,8 @@ namespace ScheduleApp.Controllers
             }
 
             string periodId = ResolvePeriodId(dto.PeriodId, dto.PeriodName);
-            string periodName = string.IsNullOrWhiteSpace(dto.PeriodName)
-                ? periodId
-                : CollapseSpaces(dto.PeriodName);
+            string periodName = FormatPeriodNameWithTimestamp(
+                string.IsNullOrWhiteSpace(dto.PeriodName) ? periodId : dto.PeriodName);
 
             var roomCodes = dto.Sessions
                 .Select(s => NormalizeRoomCode(s.Room))
@@ -96,9 +95,7 @@ namespace ScheduleApp.Controllers
 
             int importedCount = 0;
             int skippedCount = 0;
-            /// <summary>
-            /// Dictionary mapping skip reasons to their occurrence counts.
-            /// </summary>
+
             var skipReasons = new Dictionary<string, int>(StringComparer.Ordinal)
             {
                 ["missingGroup"] = 0,
@@ -401,6 +398,24 @@ namespace ScheduleApp.Controllers
                     validationErrors
                 });
             }
+        }
+
+        private static string FormatPeriodNameWithTimestamp(string rawPeriodName)
+        {
+            string cleaned = CollapseSpaces(rawPeriodName);
+            cleaned = Regex.Replace(cleaned, @"^HORARIOS?\s+GRUPALES?\s*[:\-–—]?\s*", string.Empty, RegexOptions.IgnoreCase);
+            cleaned = Regex.Replace(cleaned, @"\s*[-–—]\s*", "-", RegexOptions.None);
+            cleaned = CollapseSpaces(cleaned);
+
+            if (string.IsNullOrWhiteSpace(cleaned))
+            {
+                cleaned = "PERIODO";
+            }
+
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            string suffix = $" ({stamp})";
+            string basePart = Truncate(cleaned, Math.Max(1, 60 - suffix.Length));
+            return basePart + suffix;
         }
 
         private static bool TryParseSlotTime(string raw, out TimeSpan value)
