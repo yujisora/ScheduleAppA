@@ -4,12 +4,12 @@ using ScheduleApp.Models;
 namespace ScheduleApp.Data
 {
     /// <summary>
-    /// EF6 database context for university periods, groups, teachers, subjects, rooms, and sessions.
+    /// EF6 database context for periods, groups, teachers, subjects, rooms, and sessions.
     /// </summary>
     public class ScheduleDbContext : DbContext
     {
         /// <summary>
-        /// Initializes the context using the <c>DefaultConnection</c> string in <c>Web.config</c>.
+        /// Creates the context using the DefaultConnection entry in Web.config.
         /// </summary>
         public ScheduleDbContext() : base("name=DefaultConnection")
         {
@@ -23,7 +23,7 @@ namespace ScheduleApp.Data
         public DbSet<ClassSession> ClassSessions { get; set; }
 
         /// <summary>
-        /// Configures foreign keys with cascade delete disabled so reference rows cannot be wiped silently.
+        /// Configures foreign keys and disables cascade deletes.
         /// </summary>
         protected override void OnModelCreating(DbModelBuilder modelBuilder)
         {
