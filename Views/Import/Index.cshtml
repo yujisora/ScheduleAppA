@@ -49,6 +49,7 @@
             const explicitPeriodId = periodInput.value.trim();
             if (explicitPeriodId) {
                 parsedSchedule.periodId = explicitPeriodId;
+                parsedSchedule.period = explicitPeriodId;
             }
 
             for (const w of parsedSchedule.warnings || []) {
@@ -58,7 +59,7 @@
             }
 
             statusText.textContent =
-                `Parsed ${parsedSchedule.groups.length} groups and ${parsedSchedule.sessions.length} sessions.`;
+                `Parsed ${(parsedSchedule.groups || []).length} groups and ${(parsedSchedule.sessions || []).length} sessions.`;
             saveBtn.disabled = false;
         } catch (err) {
             statusText.textContent = `Parse error: ${err.message || err}`;
@@ -70,28 +71,64 @@
         saveBtn.disabled = true;
         statusText.textContent = 'Saving to SQL Server...';
 
-        const subjectSet = new Set(parsedSchedule.subjects.map(s => s.code.toUpperCase()));
-        const missingCodes = [...new Set(
-            parsedSchedule.sessions
-                .map(s => s.subjectCode.toUpperCase())
-                .filter(code => !subjectSet.has(code))
-        )];
-        console.log('Subjects count:', subjectSet.size, 'Missing codes:', missingCodes);
+        const subjects = parsedSchedule.subjects || [];
+        const teachers = parsedSchedule.teachers || [];
+        const groups = parsedSchedule.groups || [];
+        const sessions = parsedSchedule.sessions || [];
 
-        const res = await fetch('@Url.Action("Schedule", "Import")', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(parsedSchedule)
+        const subjectSet = new Set(
+            subjects
+                .map(s => (s && s.code ? String(s.code).trim().toUpperCase() : ''))
+                .filter(Boolean)
+        );
+
+        const missingCodes = [...new Set(
+            sessions
+                .map(s => (s && s.subjectCode ? String(s.subjectCode).trim().toUpperCase() : ''))
+                .filter(code => code && !subjectSet.has(code))
+        )];
+
+        const nullSubjectSessions = sessions.filter(s => !s || !s.subjectCode).length;
+
+        console.log('Import counts:', {
+            groups: groups.length,
+            teachers: teachers.length,
+            subjects: subjectSet.size,
+            sessions: sessions.length,
+            nullSubjectSessions,
+            missingCodes
         });
 
-        const data = await res.json();
-        if (!res.ok) {
-            statusText.textContent = `Import failed: ${data.error || res.statusText}`;
-            saveBtn.disabled = false;
-            return;
-        }
+        try {
+            const res = await fetch('@Url.Action("Schedule", "Import")', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(parsedSchedule)
+            });
 
-        statusText.textContent =
-            `Saved period ${data.periodId}: ${data.sessionsImported} sessions imported, ${data.skippedCount} skipped.`;
+            const rawText = await res.text();
+            let data = null;
+            try {
+                data = JSON.parse(rawText);
+            } catch {
+                throw new Error(`HTTP ${res.status} (non-JSON response): ${rawText.slice(0, 300)}`);
+            }
+
+            if (!res.ok) {
+                statusText.textContent = `Import failed: ${data?.error || data?.message || res.statusText}`;
+                saveBtn.disabled = false;
+                return;
+            }
+
+            const periodLabel = data.periodId || data.period || parsedSchedule.periodId || parsedSchedule.period || '';
+            const importedCount = data.sessionsImported ?? data.summary?.sessionsInserted ?? 0;
+            const skippedCount = data.skippedCount ?? data.summary?.sessionsSkipped ?? 0;
+
+            statusText.textContent =
+                `Saved period ${periodLabel}: ${importedCount} sessions imported, ${skippedCount} skipped.`;
+        } catch (err) {
+            statusText.textContent = `Import failed: ${err.message || err}`;
+            saveBtn.disabled = false;
+        }
     });
 </script>

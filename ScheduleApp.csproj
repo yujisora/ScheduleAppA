@@ -137,6 +137,10 @@
     <Compile Include="Migrations\202612300143375_InitialSchema.Designer.cs">
       <DependentUpon>202612300143375_InitialSchema.cs</DependentUpon>
     </Compile>
+    <Compile Include="Migrations\202612302159491_UpdateScheduleModel.cs" />
+    <Compile Include="Migrations\202612302159491_UpdateScheduleModel.Designer.cs">
+      <DependentUpon>202612302159491_UpdateScheduleModel.cs</DependentUpon>
+    </Compile>
     <Compile Include="Migrations\Configuration.cs" />
     <Compile Include="Models\ScheduleEntities.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
@@ -229,6 +233,9 @@
   <ItemGroup>
     <EmbeddedResource Include="Migrations\202612300143375_InitialSchema.resx">
       <DependentUpon>202612300143375_InitialSchema.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Migrations\202612302159491_UpdateScheduleModel.resx">
+      <DependentUpon>202612302159491_UpdateScheduleModel.cs</DependentUpon>
     </EmbeddedResource>
   </ItemGroup>
   <PropertyGroup>
