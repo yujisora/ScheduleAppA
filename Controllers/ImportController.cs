@@ -281,7 +281,24 @@ namespace ScheduleApp.Controllers
             catch (Exception ex)
             {
                 Response.StatusCode = 500;
-                return Json(new { error = ex.Message });
+
+                var messages = new List<string>();
+                for (var cur = ex; cur != null; cur = cur.InnerException)
+                {
+                    messages.Add(cur.Message);
+                }
+
+                var dbValidation = ex as System.Data.Entity.Validation.DbEntityValidationException;
+                var validationErrors = dbValidation?.EntityValidationErrors
+                    .SelectMany(e => e.ValidationErrors.Select(v => $"{e.Entry.Entity.GetType().Name}.{v.PropertyName}: {v.ErrorMessage}"))
+                    .ToList();
+
+                return Json(new
+                {
+                    error = ex.Message,
+                    details = string.Join(" --> ", messages),
+                    validationErrors
+                });
             }
         }
 
