@@ -6,10 +6,9 @@ pdfjsLib.GlobalWorkerOptions.workerSrc =
 const DAY_HEADERS = [
   { day: 1, label: 'lunes' },
   { day: 2, label: 'martes' },
-  { day: 3, label: 'miérc' },
-  { day: 4, label: 'mierc' },
-  { day: 5, label: 'jueves' },
-  { day: 6, label: 'viernes' }
+  { day: 3, label: 'miércoles' },
+  { day: 4, label: 'jueves' },
+  { day: 5, label: 'viernes' }
 ];
 
 function cleanText(text) {
@@ -76,28 +75,48 @@ function parsePage(items, warnings, pageNum) {
     }
   }
 
-  // Day column X anchors
-  const dayAnchors = [];
+  // 1. Deduplicate day column X anchors (1 = Mon .. 5 = Fri)
+  const rawAnchors = [];
   for (const item of items) {
     const s = cleanText(item.str).toLowerCase();
-    if (s.startsWith('lunes')) dayAnchors.push({ day: 1, x: item.transform[4] });
-    else if (s.startsWith('martes')) dayAnchors.push({ day: 2, x: item.transform[4] });
-    else if (s.startsWith('miérc') || s.startsWith('mierc')) dayAnchors.push({ day: 3, x: item.transform[4] });
-    else if (s.startsWith('jueves')) dayAnchors.push({ day: 4, x: item.transform[4] });
-    else if (s.startsWith('viernes')) dayAnchors.push({ day: 5, x: item.transform[4] });
+    const x = item.transform[4];
+    const y = item.transform[5];
+    if (s.startsWith('lunes')) rawAnchors.push({ day: 1, x, y });
+    else if (s.startsWith('martes')) rawAnchors.push({ day: 2, x, y });
+    else if (s.startsWith('miérc') || s.startsWith('mierc') || s.startsWith('mié')) {
+      rawAnchors.push({ day: 3, x, y });
+    } else if (s.startsWith('jueves')) rawAnchors.push({ day: 4, x, y });
+    else if (s.startsWith('viernes')) rawAnchors.push({ day: 5, x, y });
   }
-  dayAnchors.sort((a, b) => a.x - b.x);
 
-  // Time slots (e.g. 7:00, 8:00 ... or 16:00 ... 22:00)
+  const anchorByDay = new Map();
+  for (const a of rawAnchors) {
+    if (!anchorByDay.has(a.day)) anchorByDay.set(a.day, a);
+  }
+  const dayAnchors = Array.from(anchorByDay.values()).sort((a, b) => a.x - b.x);
+
+  // 2. Collect time labels and cluster Y top-to-bottom (descending in PDF space)
   const timeItems = items
     .map(i => ({ text: i.str.trim(), x: i.transform[4], y: i.transform[5] }))
     .filter(i => /^\d{1,2}:\d{2}$/.test(i.text));
 
-  const timeYs = Array.from(new Set(timeItems.map(t => Math.round(t.y / 4) * 4))).sort((a, b) => a - b);
-  const timeLabels = timeYs.map(y => {
-    const near = timeItems.filter(t => Math.abs(t.y - y) <= 5).sort((a, b) => a.x - b.x);
-    return near.length ? near[0].text : null;
-  }).filter(Boolean);
+  const timeClusters = [];
+  for (const t of timeItems) {
+    let cluster = timeClusters.find(c => Math.abs(c.y - t.y) <= 6);
+    if (!cluster) {
+      cluster = { y: t.y, items: [] };
+      timeClusters.push(cluster);
+    }
+    cluster.items.push(t);
+  }
+  timeClusters.sort((a, b) => b.y - a.y);
+
+  const timeSlots = timeClusters
+    .map(c => ({
+      y: c.y,
+      label: c.items.sort((a, b) => a.x - b.x)[0].text
+    }))
+    .filter((slot, idx, arr) => idx === 0 || slot.label !== arr[idx - 1].label);
 
   // Legends (teachers and subjects)
   const teachers = [];
@@ -137,51 +156,55 @@ function parsePage(items, warnings, pageNum) {
     }
   }
 
-  // Grid cell items between day header Y and time row Y
-  const dayHeaderRow = rows.find(r => /Lunes/i.test(r.items.map(i => i.str).join(' ')));
-  const gridTop = dayHeaderRow ? dayHeaderRow.y - 4 : 9999;
-  const gridBottom = timeYs.length ? Math.max(...timeYs) + 6 : legendTop + 10;
-
+  // 3. Extract sessions using actual row Y bands between consecutive time labels
   const sessions = [];
-  if (dayAnchors.length >= 5 && timeLabels.length >= 2) {
-    const slotCount = Math.min(timeLabels.length - 1, 7);
-    const bandHeight = (gridTop - gridBottom) / slotCount;
+  const legendCodes = new Set(subjects.map(s => s.code));
 
+  if (dayAnchors.length >= 5 && timeSlots.length >= 2) {
     for (let d = 0; d < dayAnchors.length; d++) {
       const day = dayAnchors[d].day;
-      const xMin = dayAnchors[d].x - 25;
-      const xMax = d + 1 < dayAnchors.length ? dayAnchors[d + 1].x - 25 : xMin + 110;
+      const xMin = dayAnchors[d].x - 30;
+      const xMax = d + 1 < dayAnchors.length
+        ? (dayAnchors[d].x + dayAnchors[d + 1].x) / 2
+        : dayAnchors[d].x + 120;
 
-      for (let s = 0; s < slotCount; s++) {
-        const startTime = normalizeTime(timeLabels[s]);
-        const endTime = normalizeTime(timeLabels[s + 1]);
-        if (!startTime || !endTime) continue;
+      for (let s = 0; s < timeSlots.length - 1; s++) {
+        const startTime = normalizeTime(timeSlots[s].label);
+        const endTime = normalizeTime(timeSlots[s + 1].label);
+        if (!startTime || !endTime || endTime <= startTime) continue;
 
-        const yTop = gridTop - s * bandHeight;
-        const yBot = gridTop - (s + 1) * bandHeight;
+        const yTop = timeSlots[s].y + 4;
+        const yBot = timeSlots[s + 1].y + 4;
 
         const cellText = cleanText(
           items
             .filter(i => {
               const x = i.transform[4];
               const y = i.transform[5];
-              return x >= xMin && x < xMax && y <= yTop && y > yBot;
+              return x >= xMin && x < xMax && y < yTop && y >= yBot;
             })
             .map(i => i.str)
             .join(' ')
         );
 
-        const teacherMatch = cellText.match(/\((\d{1,3})\)/);
-        const subjectMatch = cellText.match(/\b([A-Z]{2,5}[A-Z0-9]{1,5})\b/);
-        const roomMatch = cellText.match(/\b(AUL[A-Z]*\s*\d{1,3})\b/i);
+        if (!cellText) continue;
 
-        if (teacherMatch && subjectMatch) {
+        const teacherMatch = cellText.match(/\((\d{1,3})\)/);
+        const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3})\b/i);
+        const tokens = cellText.match(/\b[A-Z]{2,5}[A-Z0-9]{1,5}\b/g) || [];
+        const subjectCode = tokens.find(tok => {
+          const u = tok.toUpperCase();
+          if (u.startsWith('AUL')) return false;
+          return legendCodes.size === 0 || legendCodes.has(u);
+        }) || tokens.find(tok => !tok.toUpperCase().startsWith('AUL'));
+
+        if (teacherMatch && subjectCode) {
           sessions.push({
             groupId,
             dayOfWeek: day,
             startTime,
             endTime,
-            subjectCode: subjectMatch[1].toUpperCase(),
+            subjectCode: subjectCode.toUpperCase(),
             teacherId: parseInt(teacherMatch[1], 10),
             room: roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : 'TBD'
           });
@@ -189,7 +212,9 @@ function parsePage(items, warnings, pageNum) {
       }
     }
   } else {
-    warnings.push(`Page ${pageNum} (${groupId}): could not align day/time grid.`);
+    warnings.push(
+      `Page ${pageNum} (${groupId}): grid mismatch (days=${dayAnchors.length}, times=${timeSlots.length}).`
+    );
   }
 
   return {
