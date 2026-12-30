@@ -27,6 +27,9 @@ namespace ScheduleApp.Data
         /// </summary>
         protected override void OnModelCreating(DbModelBuilder modelBuilder)
         {
+            modelBuilder.Entity<ClassGroup>().HasKey(g => new { g.PeriodId, g.Id });
+            modelBuilder.Entity<ClassSession>().HasKey(s => new { s.PeriodId, s.GroupId, s.DayOfWeek, s.StartTime });
+
             modelBuilder.Entity<ClassGroup>()
                 .HasRequired(g => g.Period)
                 .WithMany(p => p.Groups)
