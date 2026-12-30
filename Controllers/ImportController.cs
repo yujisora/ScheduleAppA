@@ -157,6 +157,13 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
+                    const string fallbackRoom = "NONE";
+                    if (!existingRooms.Contains(fallbackRoom))
+                    {
+                        db.Rooms.Add(new Room { Code = fallbackRoom });
+                        existingRooms.Add(fallbackRoom);
+                    }
+
                     // 5. Upsert groups safely (no ToDictionary crash on duplicates)
                     var groupMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var g in dto.Groups ?? new List<GroupImportDto>())
@@ -222,7 +229,7 @@ namespace ScheduleApp.Controllers
                         }
                         if (string.IsNullOrWhiteSpace(roomCode))
                         {
-                            skippedCount++; skipReasons["missingRoom"]++; continue;
+                            roomCode = fallbackRoom;
                         }
                         if (s.DayOfWeek < 1 || s.DayOfWeek > 5)
                         {

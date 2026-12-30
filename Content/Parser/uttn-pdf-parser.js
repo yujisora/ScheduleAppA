@@ -64,6 +64,29 @@ function clusterByX(items, tolerance = 25) {
     return clusters;
 }
 
+function splitTeacherLegendEntries(rawText) {
+    const text = cleanText(rawText)
+        .replace(/^Profesores:\s*/i, '')
+        .replace(/Asignaturas:.*$/i, '')
+        .trim();
+
+    if (!text) return [];
+
+    const entries = [];
+    const pattern = /(\d{1,3})\s*([A-ZÁÉÍÓÚÜÑa-záéíóúüñ .'-]+?)(?=(?:\s*\d{1,3}\s*[A-ZÁÉÍÓÚÜÑa-záéíóúüñ])|$)/g;
+
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+        const id = parseInt(match[1], 10);
+        const name = cleanText(match[2]);
+        if (id > 0 && id <= 999 && name) {
+            entries.push({ id, name });
+        }
+    }
+
+    return entries;
+}
+
 function parsePage(items, warnings, pageNum) {
     const rows = groupItemsByRow(items);
     const fullLines = rows.map(r => ({
@@ -143,18 +166,17 @@ function parsePage(items, warnings, pageNum) {
         }))
         .filter((slot, idx, arr) => idx === 0 || slot.label !== arr[idx - 1].label);
 
-    // 3. Legends (teachers and subjects) - split by X columns to prevent cross-column merging
+    // 3. Legends (teachers and subjects) - delimiter-based teachers + row-grouped subjects
     const teachers = [];
     const subjects = [];
 
-    const profItems = items.filter(i => /^Profesores:/i.test(cleanText(i.str)));
-    const asigItems = items.filter(i => /^Asignaturas:/i.test(cleanText(i.str)));
+    const profHeader = items.find(i => /^Profesores:/i.test(cleanText(i.str)));
+    const asigHeader = items.find(i => /^Asignaturas:/i.test(cleanText(i.str)));
     const footerLine = fullLines.find(l => /\d{1,2}\/\d{1,2}\/\d{4}/.test(l.text));
 
     const legendTopY = Math.max(
-        ...profItems.map(i => i.transform[5]),
-        ...asigItems.map(i => i.transform[5]),
-        -Infinity
+        profHeader ? profHeader.transform[5] : -Infinity,
+        asigHeader ? asigHeader.transform[5] : -Infinity
     );
     const legendBottomY = footerLine ? footerLine.y : -9999;
 
@@ -165,12 +187,39 @@ function parsePage(items, warnings, pageNum) {
             return t && y <= legendTopY + 4 && y > legendBottomY + 2;
         });
 
-        const columns = clusterByX(legendItems, 25);
+        // Teachers: split concatenated/wrapped entries using numeric IDs as delimiters
+        const legendText = legendItems
+            .slice()
+            .sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4])
+            .map(i => i.str)
+            .join(' ');
 
-        for (const col of columns) {
-            const colRows = groupItemsByRow(col.items, 4);
-            let section = null; // 'teachers' | 'subjects'
-            let currentTeacher = null;
+        for (const entry of splitTeacherLegendEntries(legendText)) {
+            const prev = teachers.find(t => t.id === entry.id);
+            if (!prev) {
+                teachers.push(entry);
+            } else if (entry.name.length > prev.name.length) {
+                prev.name = entry.name;
+            }
+        }
+
+        // Subjects: keep row-grouped parsing so course titles and wrapped lines stay intact
+        const splitX = (profHeader && asigHeader)
+            ? (profHeader.transform[4] + asigHeader.transform[4]) / 2
+            : 300;
+
+        const legendRows = groupItemsByRow(legendItems, 4);
+        const columnRowSets = [
+            legendRows
+                .map(r => ({ y: r.y, items: r.items.filter(i => i.transform[4] < splitX) }))
+                .filter(r => r.items.length > 0),
+            legendRows
+                .map(r => ({ y: r.y, items: r.items.filter(i => i.transform[4] >= splitX) }))
+                .filter(r => r.items.length > 0)
+        ];
+
+        for (const colRows of columnRowSets) {
+            let inSubjects = false;
             let currentSubject = null;
 
             for (const r of colRows) {
@@ -178,43 +227,27 @@ function parsePage(items, warnings, pageNum) {
                 if (!line) continue;
 
                 if (/^Profesores:/i.test(line)) {
-                    section = 'teachers';
-                    currentTeacher = null;
+                    inSubjects = false;
                     currentSubject = null;
                     continue;
                 }
                 if (/^Asignaturas:/i.test(line)) {
-                    section = 'subjects';
-                    currentTeacher = null;
+                    inSubjects = true;
                     currentSubject = null;
                     continue;
                 }
+                if (!inSubjects) continue;
 
-                if (section === 'teachers') {
-                    // Teacher ID: 1-2 digits only, no letters; name is required
-                    const m = line.match(/^(\d{1,2})\s+(.+)$/);
-                    if (m) {
-                        const name = cleanText(m[2]);
-                        if (name) {
-                            currentTeacher = { id: parseInt(m[1], 10), name };
-                            teachers.push(currentTeacher);
-                        }
-                    } else if (currentTeacher) {
-                        currentTeacher.name = cleanText(`${currentTeacher.name} ${line}`);
+                const m = line.match(/^(INGL\d+|[A-Z]{3,10})\s+(.+)$/i);
+                if (m) {
+                    const code = normalizeSubjectCode(m[1]) || cleanText(m[1]).toUpperCase();
+                    const name = cleanText(m[2]);
+                    if (code && name) {
+                        currentSubject = { code, name };
+                        subjects.push(currentSubject);
                     }
-                } else if (section === 'subjects') {
-                    // Course code: always 5 letters, or INGL[X]; name is required
-                    const m = line.match(/^(INGL\d+|[A-Z]{5})\s+(.+)$/i);
-                    if (m) {
-                        const code = normalizeSubjectCode(m[1]);
-                        const name = cleanText(m[2]);
-                        if (code && name) {
-                            currentSubject = { code, name };
-                            subjects.push(currentSubject);
-                        }
-                    } else if (currentSubject) {
-                        currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
-                    }
+                } else if (currentSubject) {
+                    currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
                 }
             }
         }
@@ -285,6 +318,14 @@ function parsePage(items, warnings, pageNum) {
         warnings.push(
             `Page ${pageNum} (${groupId}): grid mismatch (days=${dayAnchors.length}, times=${timeSlots.length}).`
         );
+    }
+
+    // 5. Page-level room fallback (only when at least one room exists on the page)
+    const pageRoomFallback = sessions.map(s => s.room).find(r => Boolean(r)) || null;
+    for (const s of sessions) {
+        if (!s.room && pageRoomFallback) {
+            s.room = pageRoomFallback;
+        }
     }
 
     return {
