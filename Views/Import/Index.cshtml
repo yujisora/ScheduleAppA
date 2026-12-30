@@ -1,0 +1,89 @@
+﻿@{
+    ViewBag.Title = "Import Schedule";
+}
+
+<h2>Import Schedule PDF</h2>
+
+<div class="mb-3">
+    <label for="periodIdInput" class="form-label">Period ID (optional, e.g. 2026-3)</label>
+    <input id="periodIdInput" type="text" class="form-control" maxlength="10" />
+</div>
+
+<div class="mb-3">
+    <input id="pdfFileInput" type="file" accept="application/pdf" class="form-control" />
+</div>
+
+<button id="parseBtn" type="button" class="btn btn-primary">Parse PDF</button>
+<button id="saveBtn" type="button" class="btn btn-success" disabled>Save to Database</button>
+
+<div id="statusText" class="mt-3 text-muted"></div>
+<ul id="warningsList" class="mt-2 text-warning"></ul>
+
+<script type="module">
+    import { parseSchedulePdf } from '/Content/parser/uttn-pdf-parser.js';
+
+    let parsedSchedule = null;
+    const fileInput = document.getElementById('pdfFileInput');
+    const periodInput = document.getElementById('periodIdInput');
+    const parseBtn = document.getElementById('parseBtn');
+    const saveBtn = document.getElementById('saveBtn');
+    const statusText = document.getElementById('statusText');
+    const warningsList = document.getElementById('warningsList');
+
+    parseBtn.addEventListener('click', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+            statusText.textContent = 'Select a PDF file first.';
+            return;
+        }
+
+        warningsList.innerHTML = '';
+        saveBtn.disabled = true;
+        statusText.textContent = 'Reading PDF pages...';
+
+        try {
+            parsedSchedule = await parseSchedulePdf(file, (done, total) => {
+                statusText.textContent = `Parsing page ${done} of ${total}...`;
+            });
+
+            const explicitPeriodId = periodInput.value.trim();
+            if (explicitPeriodId) {
+                parsedSchedule.periodId = explicitPeriodId;
+            }
+
+            for (const w of parsedSchedule.warnings || []) {
+                const li = document.createElement('li');
+                li.textContent = w;
+                warningsList.appendChild(li);
+            }
+
+            statusText.textContent =
+                `Parsed ${parsedSchedule.groups.length} groups and ${parsedSchedule.sessions.length} sessions.`;
+            saveBtn.disabled = false;
+        } catch (err) {
+            statusText.textContent = `Parse error: ${err.message || err}`;
+        }
+    });
+
+    saveBtn.addEventListener('click', async () => {
+        if (!parsedSchedule) return;
+        saveBtn.disabled = true;
+        statusText.textContent = 'Saving to SQL Server...';
+
+        const res = await fetch('@Url.Action("Schedule", "Import")', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parsedSchedule)
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            statusText.textContent = `Import failed: ${data.error || res.statusText}`;
+            saveBtn.disabled = false;
+            return;
+        }
+
+        statusText.textContent =
+            `Saved period ${data.periodId}: ${data.sessionsImported} sessions imported, ${data.skippedCount} skipped.`;
+    });
+</script>
