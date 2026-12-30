@@ -94,7 +94,9 @@ namespace ScheduleApp.Models
         [StringLength(80)]
         public string TutorName { get; set; }
 
+        [ForeignKey(nameof(PeriodId))]
         public virtual Period Period { get; set; }
+
         public virtual ICollection<ClassSession> Sessions { get; set; } = new HashSet<ClassSession>();
     }
 
@@ -142,9 +144,16 @@ namespace ScheduleApp.Models
         [StringLength(10)]
         public string RoomCode { get; set; }
 
+        [ForeignKey("PeriodId, GroupId")]
         public virtual ClassGroup ClassGroup { get; set; }
+
+        [ForeignKey(nameof(SubjectCode))]
         public virtual Subject Subject { get; set; }
+
+        [ForeignKey(nameof(TeacherId))]
         public virtual Teacher Teacher { get; set; }
+
+        [ForeignKey(nameof(RoomCode))]
         public virtual Room Room { get; set; }
     }
 }
