@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Web.Mvc;
@@ -15,17 +16,11 @@ namespace ScheduleApp.Controllers
     /// </summary>
     public class ImportController : Controller
     {
-        /// <summary>
-        /// List of subject codes that are not correspondent to any class, and should be ignored during import.
-        /// </summary>
         private static readonly HashSet<string> IgnoredSubjectCodes =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                "BDAVA"
-            };
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private static readonly string[] TimeFormats =
-                {
+        {
             @"h\:mm",
             @"hh\:mm",
             @"h\:mm\:ss",
@@ -42,9 +37,10 @@ namespace ScheduleApp.Controllers
         }
 
         /// <summary>
-        /// Imports a parsed schedule JSON payload using non-destructive composite-key upserts.
+        /// Imports a parsed schedule JSON payload using non-destructive composite-key upserts
+        /// and saves an import diagnostic log under App_Data/import-logs.
         /// </summary>
-        /// <returns>A JSON summary of imported rows, skipped rows, and review warnings.</returns>
+        /// <returns>A JSON summary of imported rows, skipped rows, warnings, and log path.</returns>
         [HttpPost]
         public ActionResult Schedule()
         {
@@ -65,7 +61,7 @@ namespace ScheduleApp.Controllers
             try
             {
                 Request.InputStream.Position = 0;
-                using (var reader = new System.IO.StreamReader(Request.InputStream, System.Text.Encoding.UTF8))
+                using (var reader = new StreamReader(Request.InputStream, System.Text.Encoding.UTF8))
                 {
                     string rawJson = reader.ReadToEnd();
                     dto = JsonConvert.DeserializeObject<ScheduleImportDto>(rawJson);
@@ -110,6 +106,16 @@ namespace ScheduleApp.Controllers
                 ["missingTeacherFk"] = 0
             };
 
+            var statusCounts = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["ASSIGNED"] = 0,
+                ["NEEDS_REVIEW"] = 0,
+                ["EMPTY"] = 0,
+                ["RECESS"] = 0
+            };
+
+            var importEvents = new List<ImportLogEntry>();
+
             try
             {
                 using (var db = new ScheduleDbContext())
@@ -148,7 +154,7 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
-                    // 3. Upsert subjects (skip ignored junk codes so they never enter dbo.subject)
+                    // 3. Upsert subjects
                     var existingSubjects = db.Subjects.ToDictionary(s => s.Code, StringComparer.OrdinalIgnoreCase);
                     foreach (var sub in dto.Subjects ?? new List<SubjectImportDto>())
                     {
@@ -205,6 +211,16 @@ namespace ScheduleApp.Controllers
                         {
                             groupMap[gid] = tutor;
                         }
+
+                        if (string.IsNullOrWhiteSpace(tutor))
+                        {
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                GroupId = gid,
+                                Field = "tutorName",
+                                Reason = "tutor_not_defined"
+                            });
+                        }
                     }
 
                     var targetGroups = dto.Sessions
@@ -237,7 +253,7 @@ namespace ScheduleApp.Controllers
 
                     db.SaveChanges();
 
-                    // 6. Composite-key upsert for full-grid sessions (ASSIGNED, NEEDS_REVIEW, EMPTY)
+                    // 6. Composite-key upsert for full-grid sessions (ASSIGNED, NEEDS_REVIEW, EMPTY, RECESS)
                     var existingSessions = db.ClassSessions
                         .Where(x => x.PeriodId == periodId && targetGroups.Contains(x.GroupId))
                         .ToList()
@@ -254,6 +270,13 @@ namespace ScheduleApp.Controllers
                         {
                             skippedCount++;
                             skipReasons["missingGroup"]++;
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                DayOfWeek = s.DayOfWeek,
+                                StartTime = s.StartTime,
+                                Field = "groupId",
+                                Reason = "missing_group"
+                            });
                             continue;
                         }
 
@@ -261,6 +284,14 @@ namespace ScheduleApp.Controllers
                         {
                             skippedCount++;
                             skipReasons["invalidDay"]++;
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                GroupId = groupId,
+                                DayOfWeek = s.DayOfWeek,
+                                StartTime = s.StartTime,
+                                Field = "dayOfWeek",
+                                Reason = "invalid_day"
+                            });
                             continue;
                         }
 
@@ -270,6 +301,15 @@ namespace ScheduleApp.Controllers
                         {
                             skippedCount++;
                             skipReasons["invalidTime"]++;
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                GroupId = groupId,
+                                DayOfWeek = s.DayOfWeek,
+                                StartTime = s.StartTime,
+                                Field = "startTime,endTime",
+                                Reason = "invalid_time",
+                                Detail = $"{s.StartTime}-{s.EndTime}"
+                            });
                             continue;
                         }
 
@@ -278,6 +318,14 @@ namespace ScheduleApp.Controllers
                         {
                             skippedCount++;
                             skipReasons["duplicateSlot"]++;
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                GroupId = groupId,
+                                DayOfWeek = (byte)s.DayOfWeek,
+                                StartTime = startTime.ToString(@"hh\:mm\:ss"),
+                                Field = "compositeKey",
+                                Reason = "duplicate_slot"
+                            });
                             continue;
                         }
 
@@ -287,18 +335,44 @@ namespace ScheduleApp.Controllers
                             roomCode = fallbackRoom;
                         }
 
-                        bool isEmpty = string.Equals(s.Status, "EMPTY", StringComparison.OrdinalIgnoreCase) ||
-                                       s.SubjectCode == string.Empty;
+                        bool isRecess =
+                            string.Equals(s.Status, "RECESS", StringComparison.OrdinalIgnoreCase) ||
+                            (startTime == new TimeSpan(10, 0, 0) && endTime == new TimeSpan(10, 30, 0));
+
+                        bool isEmpty = !isRecess &&
+                            (string.Equals(s.Status, "EMPTY", StringComparison.OrdinalIgnoreCase) ||
+                             s.SubjectCode == string.Empty);
 
                         string validSubjectCode = null;
                         int? validTeacherId = null;
                         string status;
                         string rawCellText;
 
-                        if (isEmpty)
+                        if (isRecess)
+                        {
+                            status = "RECESS";
+                            rawCellText = null;
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                GroupId = groupId,
+                                DayOfWeek = (byte)s.DayOfWeek,
+                                StartTime = startTime.ToString(@"hh\:mm\:ss"),
+                                Field = "subjectCode,teacherId",
+                                Reason = "recess_window"
+                            });
+                        }
+                        else if (isEmpty)
                         {
                             status = "EMPTY";
                             rawCellText = null;
+                            importEvents.Add(new ImportLogEntry
+                            {
+                                GroupId = groupId,
+                                DayOfWeek = (byte)s.DayOfWeek,
+                                StartTime = startTime.ToString(@"hh\:mm\:ss"),
+                                Field = "subjectCode,teacherId",
+                                Reason = "empty_timeslot"
+                            });
                         }
                         else
                         {
@@ -314,6 +388,15 @@ namespace ScheduleApp.Controllers
                             if (validSubjectCode == null)
                             {
                                 reviewWarnings["missingSubjectFk"]++;
+                                importEvents.Add(new ImportLogEntry
+                                {
+                                    GroupId = groupId,
+                                    DayOfWeek = (byte)s.DayOfWeek,
+                                    StartTime = startTime.ToString(@"hh\:mm\:ss"),
+                                    Field = "SubjectCode",
+                                    Reason = isIgnored ? "ignored_subject_code" : "missing_subject_fk",
+                                    Detail = rawCode ?? s.RawCellText
+                                });
                             }
 
                             validTeacherId = (s.TeacherId.HasValue && existingTeachers.ContainsKey(s.TeacherId.Value))
@@ -323,6 +406,27 @@ namespace ScheduleApp.Controllers
                             if (s.TeacherId.HasValue && validTeacherId == null)
                             {
                                 reviewWarnings["missingTeacherFk"]++;
+                                importEvents.Add(new ImportLogEntry
+                                {
+                                    GroupId = groupId,
+                                    DayOfWeek = (byte)s.DayOfWeek,
+                                    StartTime = startTime.ToString(@"hh\:mm\:ss"),
+                                    Field = "TeacherId",
+                                    Reason = "missing_teacher_fk",
+                                    Detail = s.TeacherId.Value.ToString(CultureInfo.InvariantCulture)
+                                });
+                            }
+                            else if (!s.TeacherId.HasValue)
+                            {
+                                importEvents.Add(new ImportLogEntry
+                                {
+                                    GroupId = groupId,
+                                    DayOfWeek = (byte)s.DayOfWeek,
+                                    StartTime = startTime.ToString(@"hh\:mm\:ss"),
+                                    Field = "TeacherId",
+                                    Reason = "teacher_not_in_cell",
+                                    Detail = s.RawCellText
+                                });
                             }
 
                             status = (validSubjectCode != null && validTeacherId != null)
@@ -331,6 +435,10 @@ namespace ScheduleApp.Controllers
 
                             rawCellText = Truncate(CollapseSpaces(s.RawCellText), 255);
                         }
+
+                        statusCounts[status] = statusCounts.ContainsKey(status)
+                            ? statusCounts[status] + 1
+                            : 1;
 
                         if (existingSessions.TryGetValue(key, out var entity))
                         {
@@ -367,13 +475,27 @@ namespace ScheduleApp.Controllers
                     tx.Commit();
                 }
 
+                string logFile = SaveImportLog(
+                    periodId,
+                    periodName,
+                    importedCount,
+                    skippedCount,
+                    statusCounts,
+                    skipReasons,
+                    reviewWarnings,
+                    dto.NullReasons,
+                    importEvents);
+
                 return Json(new
                 {
                     periodId,
+                    periodName,
                     sessionsImported = importedCount,
                     skippedCount,
+                    statusCounts,
                     skipReasons,
-                    reviewWarnings
+                    reviewWarnings,
+                    logFile
                 });
             }
             catch (Exception ex)
@@ -398,6 +520,48 @@ namespace ScheduleApp.Controllers
                     validationErrors
                 });
             }
+        }
+
+        private string SaveImportLog(
+            string periodId,
+            string periodName,
+            int sessionsImported,
+            int skippedCount,
+            Dictionary<string, int> statusCounts,
+            Dictionary<string, int> skipReasons,
+            Dictionary<string, int> reviewWarnings,
+            List<NullReasonDto> parserNullReasons,
+            List<ImportLogEntry> serverEvents)
+        {
+            string logDir = Server.MapPath("~/App_Data/import-logs");
+            Directory.CreateDirectory(logDir);
+
+            string safePeriod = Regex.Replace(periodId ?? "UNKNOWN", @"[^A-Za-z0-9\-_]", "_");
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            string fileName = $"import-{safePeriod}-{stamp}.json";
+            string fullPath = Path.Combine(logDir, fileName);
+
+            var payload = new
+            {
+                timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                periodId,
+                periodName,
+                sessionsImported,
+                skippedCount,
+                statusCounts,
+                skipReasons,
+                reviewWarnings,
+                parserNullReasonCount = parserNullReasons?.Count ?? 0,
+                parserNullReasons = parserNullReasons ?? new List<NullReasonDto>(),
+                serverEventCount = serverEvents.Count,
+                serverEvents
+            };
+
+            System.IO.File.WriteAllText(
+                fullPath,
+                JsonConvert.SerializeObject(payload, Formatting.Indented),
+                System.Text.Encoding.UTF8);
+            return fileName;
         }
 
         private static string FormatPeriodNameWithTimestamp(string rawPeriodName)
@@ -486,6 +650,9 @@ namespace ScheduleApp.Controllers
 
         [JsonProperty("sessions")]
         public List<SessionImportDto> Sessions { get; set; }
+
+        [JsonProperty("nullReasons")]
+        public List<NullReasonDto> NullReasons { get; set; }
     }
 
     /// <summary>
@@ -555,5 +722,48 @@ namespace ScheduleApp.Controllers
 
         [JsonProperty("rawCellText")]
         public string RawCellText { get; set; }
+    }
+
+    /// <summary>
+    /// Parser-side diagnostic entry explaining a null or missing field.
+    /// </summary>
+    public class NullReasonDto
+    {
+        [JsonProperty("scope")]
+        public string Scope { get; set; }
+
+        [JsonProperty("page")]
+        public int? Page { get; set; }
+
+        [JsonProperty("groupId")]
+        public string GroupId { get; set; }
+
+        [JsonProperty("dayOfWeek")]
+        public byte? DayOfWeek { get; set; }
+
+        [JsonProperty("startTime")]
+        public string StartTime { get; set; }
+
+        [JsonProperty("field")]
+        public string Field { get; set; }
+
+        [JsonProperty("reason")]
+        public string Reason { get; set; }
+
+        [JsonProperty("detail")]
+        public string Detail { get; set; }
+    }
+
+    /// <summary>
+    /// Server-side import log entry recorded during DB upserts.
+    /// </summary>
+    public class ImportLogEntry
+    {
+        public string GroupId { get; set; }
+        public byte? DayOfWeek { get; set; }
+        public string StartTime { get; set; }
+        public string Field { get; set; }
+        public string Reason { get; set; }
+        public string Detail { get; set; }
     }
 }
