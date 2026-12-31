@@ -112,7 +112,7 @@ function extractGroupId(fullLines, items) {
         const normText = cleanText(stripAccents(rawText));
 
         const inlineMatch = normText.match(
-            new RegExp(`\\bGrupo\\s*:\\s*(.+?)${stopWords}`, 'i')
+            new RegExp(`Grupo\\s*:?\\s*(.+?)${stopWords}`, 'i')
         );
         if (inlineMatch) {
             const candidate = normalizeGroupId(inlineMatch[1]);
@@ -363,6 +363,9 @@ function getSubjectColumnBands(items, legendTopY, legendBottomY) {
 // Parse a single PDF page and extract the schedule information.
 function parsePage(items, warnings, nullReasons, pageNum, catalog) {
     const rows = groupItemsByRow(items);
+    if (pageNum === 1) {
+        console.log('[page 1 raw]', { count: items.length, sample: items[0] });
+    }
     const fullLines = rows.map(r => ({
         y: r.y,
         text: cleanText(r.items.map(i => i.str).join(' '))
@@ -373,6 +376,9 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
 
     const groupId = extractGroupId(fullLines, items);
     if (!groupId) {
+        if (pageNum === 1) {
+            console.log(`[page 1 debug] ${groupId || 'NO_ID'} lines:`, fullLines.slice(0, 8).map(l => l.text));
+        }
         warnings.push(`Page ${pageNum}: missing Group ID.`);
         addNullReason(nullReasons, {
             scope: 'group',
