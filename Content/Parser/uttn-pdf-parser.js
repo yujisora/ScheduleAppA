@@ -11,8 +11,13 @@ const IGNORED_SUBJECT_CODES = new Set();
 const FALLBACK_SUBJECTS = new Map([
     ['IOT', 'INTERNET DE LAS COSAS'],
     ['INTE', 'INTEGRADORA'],
-    ['AWEB', 'APLICACIONES WEB ORIENTADA']
+    ['AWEB', 'APLICACION WEB ORIENTADA A SERVICIOS']
 ]);
+
+// Remove alongside the TI-only guard in parseSchedulePdf once 2027-1 non-TI imports are no longer needed.
+function isTiGroup(groupId) {
+    return /^TI/i.test((groupId || '').trim());
+}
 
 function cleanText(text) {
     return (text || '').replace(/\s+/g, ' ').trim();
@@ -123,8 +128,8 @@ function splitSubjectLegendLine(line) {
         const nextStart = i + 1 < matches.length ? matches[i + 1].index : line.length;
         const rawSlice = line.slice(start + matches[i][0].length, nextStart);
         const name = cleanText(rawSlice.replace(/^[\s:\-–—]+/, ''));
-        if (code && hasMeaningfulSubjectTitle(name)) {
-            results.push({ code, name });
+        if (code) {
+            results.push({ code, name: hasMeaningfulSubjectTitle(name) ? name : code });
         }
     }
     return results;
@@ -160,11 +165,9 @@ function parsePage(items, warnings, nullReasons, pageNum) {
         text: cleanText(r.items.map(i => i.str).join(' '))
     }));
 
-    // Period header
     const periodLine = fullLines.find(l => /SEPTIEMBRE|ENERO|MAYO|ABRIL/i.test(l.text));
-    const period = periodLine ? periodLine.text : 'SEPTIEMBRE DICIEMBRE 2026';
+    const period = periodLine ? periodLine.text : 'ENERO - ABRIL 2027';
 
-    // Group ID
     let groupId = '';
     for (const l of fullLines) {
         const m = l.text.match(/Grupo:\s*([A-Z0-9]+)/i);
@@ -185,7 +188,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
         return null;
     }
 
-    // Tutor name (nullable)
     let tutorName = null;
     for (const l of fullLines) {
         const m = l.text.match(/Tutor:\s*(.+)$/i);
@@ -206,7 +208,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
         });
     }
 
-    // 1. Deduplicate day column X anchors (1 = Mon .. 5 = Fri)
     const rawAnchors = [];
     for (const item of items) {
         const s = cleanText(item.str).toLowerCase();
@@ -226,7 +227,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
     }
     const dayAnchors = Array.from(anchorByDay.values()).sort((a, b) => a.x - b.x);
 
-    // 2. Collect time labels and cluster Y top-to-bottom (descending in PDF space)
     const timeItems = items
         .map(i => ({ text: i.str.trim(), x: i.transform[4], y: i.transform[5] }))
         .filter(i => /^\d{1,2}:\d{2}$/.test(i.text));
@@ -249,7 +249,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
         }))
         .filter((slot, idx, arr) => idx === 0 || slot.label !== arr[idx - 1].label);
 
-    // 3. Legends (teachers and subjects)
     const teachers = [];
     const subjects = [];
 
@@ -326,7 +325,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
         }
     }
 
-    // 4. Extract sessions for every (day, timeSlot) cell in the grid
     const sessions = [];
     const legendCodes = new Set(subjects.map(s => s.code));
 
@@ -424,7 +422,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
                     tok => legendCodes.has(tok) || FALLBACK_SUBJECTS.has(tok)
                 );
 
-                // Prefer a code backed by the PDF legend or fallback map; otherwise keep first token for review.
                 const subjectCode = legendOrFallbackMatch || validTokens[0] || null;
                 const isKnownSubject = Boolean(legendOrFallbackMatch);
 
@@ -496,7 +493,6 @@ function parsePage(items, warnings, nullReasons, pageNum) {
         });
     }
 
-    // 5. Page-level room fallback (only when at least one room exists on the page)
     const pageRoomFallback = sessions.map(s => s.room).find(r => Boolean(r)) || null;
     for (const s of sessions) {
         if (!s.room) {
@@ -536,7 +532,7 @@ export async function parseSchedulePdf(file, onProgress) {
     const teachersMap = new Map();
     const subjectsMap = new Map();
     const sessions = [];
-    let periodName = 'SEPTIEMBRE DICIEMBRE 2026';
+    let periodName = 'ENERO - ABRIL 2027';
 
     for (let p = 1; p <= pdf.numPages; p++) {
         if (onProgress) onProgress(p, pdf.numPages);
@@ -561,13 +557,26 @@ export async function parseSchedulePdf(file, onProgress) {
             }
         }
 
-        for (const sub of parsed.subjects) {
-            const code = normalizeSubjectCode(sub.code);
-            if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
-            const prev = subjectsMap.get(code);
-            if (!prev || sub.name.length > prev.name.length) {
-                subjectsMap.set(code, { code, name: sub.name });
+        // TODO(2027-05): Remove this entire TI-only guard and its else branch (plus isTiGroup)
+        // once 2027-1 non-TI imports are no longer needed.
+        if (isTiGroup(parsed.group.id)) {
+            for (const sub of parsed.subjects) {
+                const code = normalizeSubjectCode(sub.code);
+                if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
+                const prev = subjectsMap.get(code);
+                if (!prev || sub.name.length > prev.name.length) {
+                    subjectsMap.set(code, { code, name: sub.name });
+                }
             }
+        } else {
+            addNullReason(nullReasons, {
+                scope: 'page',
+                page: p,
+                groupId: parsed.group.id,
+                field: 'subjects',
+                reason: 'temp_patch_non_ti_group',
+                detail: 'Skipped subject legend merge for non-TI group.'
+            });
         }
 
         for (const s of parsed.sessions) {
