@@ -6,11 +6,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc =
 const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|PRIN\\d+|IOT|AWEB|INTE|[A-Z]{5})';
 const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
 const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
-const IGNORED_SUBJECT_CODES = new Set(['BDAVA']);
+const IGNORED_SUBJECT_CODES = new Set();
 
 const FALLBACK_SUBJECTS = new Map([
     ['IOT', 'INTERNET DE LAS COSAS'],
-    ['INTE', 'INTEGRADORA']
+    ['INTE', 'INTEGRADORA'],
     ['AWEB', 'APLICACIONES WEB ORIENTADA']
 ]);
 
@@ -28,8 +28,19 @@ function isNoiseLine(line) {
         || /^[\W_]+$/.test(line);
 }
 
+function hasMeaningfulSubjectTitle(name) {
+    const cleaned = cleanText(name);
+    if (!cleaned || isNoiseLine(cleaned)) return false;
+    const letters = (stripAccents(cleaned).match(/[A-Za-z]/g) || []).length;
+    return letters >= 3;
+}
+
 function isRoomOnlyCell(cellText) {
     return /^(?:AUL(?:A)?\s*\d{1,3}|NONE)$/i.test(cleanText(cellText));
+}
+
+function isRecessSlot(startTime, endTime) {
+    return startTime === '10:00:00' && endTime === '10:30:00';
 }
 
 function normalizeTime(raw) {
@@ -44,6 +55,19 @@ function normalizeSubjectCode(raw) {
     if (!SUBJECT_CODE_RE.test(code)) return null;
     if (IGNORED_SUBJECT_CODES.has(code)) return null;
     return code;
+}
+
+function addNullReason(list, entry) {
+    list.push({
+        scope: entry.scope,
+        page: entry.page ?? null,
+        groupId: entry.groupId ?? null,
+        dayOfWeek: entry.dayOfWeek ?? null,
+        startTime: entry.startTime ?? null,
+        field: entry.field,
+        reason: entry.reason,
+        detail: entry.detail ?? null
+    });
 }
 
 function groupItemsByRow(items, tolerance = 4) {
@@ -99,7 +123,7 @@ function splitSubjectLegendLine(line) {
         const nextStart = i + 1 < matches.length ? matches[i + 1].index : line.length;
         const rawSlice = line.slice(start + matches[i][0].length, nextStart);
         const name = cleanText(rawSlice.replace(/^[\s:\-–—]+/, ''));
-        if (code && name && !isNoiseLine(name)) {
+        if (code && hasMeaningfulSubjectTitle(name)) {
             results.push({ code, name });
         }
     }
@@ -129,7 +153,7 @@ function getSubjectColumnBands(items, legendTopY, legendBottomY) {
     ];
 }
 
-function parsePage(items, warnings, pageNum) {
+function parsePage(items, warnings, nullReasons, pageNum) {
     const rows = groupItemsByRow(items);
     const fullLines = rows.map(r => ({
         y: r.y,
@@ -151,6 +175,13 @@ function parsePage(items, warnings, pageNum) {
     }
     if (!groupId) {
         warnings.push(`Page ${pageNum}: missing Group ID.`);
+        addNullReason(nullReasons, {
+            scope: 'group',
+            page: pageNum,
+            field: 'id',
+            reason: 'missing_group_id',
+            detail: 'Could not read Grupo header on page.'
+        });
         return null;
     }
 
@@ -163,6 +194,16 @@ function parsePage(items, warnings, pageNum) {
             if (cleaned) tutorName = cleaned;
             break;
         }
+    }
+    if (!tutorName) {
+        addNullReason(nullReasons, {
+            scope: 'group',
+            page: pageNum,
+            groupId,
+            field: 'tutorName',
+            reason: 'tutor_not_defined',
+            detail: 'Tutor field missing or blank on page.'
+        });
     }
 
     // 1. Deduplicate day column X anchors (1 = Mon .. 5 = Fri)
@@ -229,7 +270,6 @@ function parsePage(items, warnings, pageNum) {
             return t && y <= legendTopY + 4 && y > legendBottomY + 2;
         });
 
-        // Teachers: split concatenated/wrapped entries using numeric IDs as delimiters
         const legendText = legendItems
             .slice()
             .sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4])
@@ -245,7 +285,6 @@ function parsePage(items, warnings, pageNum) {
             }
         }
 
-        // Subjects: isolate each column band so adjacent columns never bleed
         const bands = getSubjectColumnBands(items, legendTopY, legendBottomY);
         for (const band of bands) {
             const bandItems = legendItems.filter(i => {
@@ -321,6 +360,31 @@ function parsePage(items, warnings, pageNum) {
                 const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3})\b/i);
                 const room = roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : null;
 
+                if (isRecessSlot(startTime, endTime)) {
+                    sessions.push({
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        endTime,
+                        subjectCode: '',
+                        teacherId: null,
+                        room,
+                        status: 'RECESS',
+                        rawCellText: cellText || 'RECESO (10:00-10:30)'
+                    });
+                    addNullReason(nullReasons, {
+                        scope: 'session',
+                        page: pageNum,
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        field: 'subjectCode,teacherId',
+                        reason: 'recess_window',
+                        detail: cellText || 'Scheduled 10:00:00-10:30:00 recess.'
+                    });
+                    continue;
+                }
+
                 if (!cellText || isRoomOnlyCell(cellText)) {
                     sessions.push({
                         groupId,
@@ -333,10 +397,19 @@ function parsePage(items, warnings, pageNum) {
                         status: 'EMPTY',
                         rawCellText: null
                     });
+                    addNullReason(nullReasons, {
+                        scope: 'session',
+                        page: pageNum,
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        field: 'subjectCode,teacherId',
+                        reason: !cellText ? 'empty_timeslot' : 'room_only_cell',
+                        detail: cellText || null
+                    });
                     continue;
                 }
 
-                // Teacher ID: 1-3 digits inside parentheses
                 const teacherMatch = cellText.match(/\((\d{1,3})\)/);
                 const teacherId = teacherMatch ? parseInt(teacherMatch[1], 10) : null;
 
@@ -347,16 +420,50 @@ function parsePage(items, warnings, pageNum) {
                     .map(normalizeSubjectCode)
                     .filter(Boolean);
 
-                const hasIgnoredOnly = rawTokens.length > 0 &&
-                    validTokens.length === 0 &&
-                    rawTokens.every(t => IGNORED_SUBJECT_CODES.has(t));
+                const legendOrFallbackMatch = validTokens.find(
+                    tok => legendCodes.has(tok) || FALLBACK_SUBJECTS.has(tok)
+                );
 
-                const subjectCode = hasIgnoredOnly
-                    ? null
-                    : (validTokens.find(tok => legendCodes.has(tok) || FALLBACK_SUBJECTS.has(tok)) || validTokens[0] || null);
+                // Prefer a code backed by the PDF legend or fallback map; otherwise keep first token for review.
+                const subjectCode = legendOrFallbackMatch || validTokens[0] || null;
+                const isKnownSubject = Boolean(legendOrFallbackMatch);
 
-                const isKnownSubject = subjectCode !== null &&
-                    (legendCodes.has(subjectCode) || FALLBACK_SUBJECTS.has(subjectCode));
+                if (!subjectCode) {
+                    addNullReason(nullReasons, {
+                        scope: 'session',
+                        page: pageNum,
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        field: 'subjectCode',
+                        reason: 'subject_parse_error',
+                        detail: cellText
+                    });
+                } else if (!isKnownSubject) {
+                    addNullReason(nullReasons, {
+                        scope: 'session',
+                        page: pageNum,
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        field: 'subjectCode',
+                        reason: 'subject_not_in_legend',
+                        detail: `${subjectCode} (${cellText})`
+                    });
+                }
+
+                if (teacherId === null) {
+                    addNullReason(nullReasons, {
+                        scope: 'session',
+                        page: pageNum,
+                        groupId,
+                        dayOfWeek: day,
+                        startTime,
+                        field: 'teacherId',
+                        reason: 'teacher_parse_error',
+                        detail: cellText
+                    });
+                }
 
                 const status = (isKnownSubject && teacherId !== null)
                     ? 'ASSIGNED'
@@ -379,13 +486,34 @@ function parsePage(items, warnings, pageNum) {
         warnings.push(
             `Page ${pageNum} (${groupId}): grid mismatch (days=${dayAnchors.length}, times=${timeSlots.length}).`
         );
+        addNullReason(nullReasons, {
+            scope: 'page',
+            page: pageNum,
+            groupId,
+            field: 'sessions',
+            reason: 'grid_mismatch',
+            detail: `days=${dayAnchors.length}, times=${timeSlots.length}`
+        });
     }
 
     // 5. Page-level room fallback (only when at least one room exists on the page)
     const pageRoomFallback = sessions.map(s => s.room).find(r => Boolean(r)) || null;
     for (const s of sessions) {
-        if (!s.room && pageRoomFallback) {
-            s.room = pageRoomFallback;
+        if (!s.room) {
+            if (pageRoomFallback) {
+                s.room = pageRoomFallback;
+            } else {
+                addNullReason(nullReasons, {
+                    scope: 'session',
+                    page: pageNum,
+                    groupId,
+                    dayOfWeek: s.dayOfWeek,
+                    startTime: s.startTime,
+                    field: 'room',
+                    reason: 'room_not_found',
+                    detail: s.rawCellText || null
+                });
+            }
         }
     }
 
@@ -403,6 +531,7 @@ export async function parseSchedulePdf(file, onProgress) {
     const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
 
     const warnings = [];
+    const nullReasons = [];
     const groupsMap = new Map();
     const teachersMap = new Map();
     const subjectsMap = new Map();
@@ -413,19 +542,17 @@ export async function parseSchedulePdf(file, onProgress) {
         if (onProgress) onProgress(p, pdf.numPages);
         const page = await pdf.getPage(p);
         const content = await page.getTextContent();
-        const parsed = parsePage(content.items, warnings, p);
+        const parsed = parsePage(content.items, warnings, nullReasons, p);
         if (!parsed) continue;
 
         periodName = parsed.period || periodName;
 
-        // Group: keep non-null tutorName if an earlier/later page has it
         const prevGroup = groupsMap.get(parsed.group.id);
         groupsMap.set(parsed.group.id, {
             id: parsed.group.id,
             tutorName: parsed.group.tutorName ?? prevGroup?.tutorName ?? null
         });
 
-        // Teachers: require valid id (1-999) and non-empty name; keep longest name
         for (const t of parsed.teachers) {
             if (!Number.isInteger(t.id) || t.id <= 0 || t.id > 999 || !t.name) continue;
             const prev = teachersMap.get(t.id);
@@ -434,34 +561,33 @@ export async function parseSchedulePdf(file, onProgress) {
             }
         }
 
-        // Subjects: require valid code (5 letters, INGL[X], PRIN[X], IOT, or INTE) and non-empty name
         for (const sub of parsed.subjects) {
             const code = normalizeSubjectCode(sub.code);
-            if (!code || !sub.name) continue;
+            if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
             const prev = subjectsMap.get(code);
             if (!prev || sub.name.length > prev.name.length) {
                 subjectsMap.set(code, { code, name: sub.name });
             }
         }
 
-        // Sessions: preserve EMPTY ("") and NEEDS_REVIEW (null) slots for full-grid visibility
         for (const s of parsed.sessions) {
             if (!s.groupId) continue;
 
-            const isEmpty = s.status === 'EMPTY' || s.subjectCode === '';
-            const code = isEmpty ? '' : normalizeSubjectCode(s.subjectCode);
+            const isRecess = s.status === 'RECESS';
+            const isEmpty = !isRecess && (s.status === 'EMPTY' || s.subjectCode === '');
+            const code = (isRecess || isEmpty) ? '' : normalizeSubjectCode(s.subjectCode);
             const validTeacher = Number.isInteger(s.teacherId) && s.teacherId > 0 && s.teacherId <= 999;
 
-            if (!isEmpty && code && FALLBACK_SUBJECTS.has(code) && !subjectsMap.has(code)) {
+            if (!isRecess && !isEmpty && code && FALLBACK_SUBJECTS.has(code) && !subjectsMap.has(code)) {
                 subjectsMap.set(code, { code, name: FALLBACK_SUBJECTS.get(code) });
             }
 
             sessions.push({
                 ...s,
-                subjectCode: isEmpty ? '' : code,
+                subjectCode: (isRecess || isEmpty) ? '' : code,
                 teacherId: validTeacher ? s.teacherId : null,
                 room: s.room || null,
-                status: isEmpty ? 'EMPTY' : (s.status || 'NEEDS_REVIEW')
+                status: isRecess ? 'RECESS' : (isEmpty ? 'EMPTY' : (s.status || 'NEEDS_REVIEW'))
             });
         }
     }
@@ -472,6 +598,7 @@ export async function parseSchedulePdf(file, onProgress) {
         teachers: Array.from(teachersMap.values()),
         subjects: Array.from(subjectsMap.values()),
         sessions,
-        warnings
+        warnings,
+        nullReasons
     };
 }
