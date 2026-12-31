@@ -3,10 +3,20 @@ import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build
 pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|PRIN\\d+|IOT|AWEB|INTE|[A-Z]{5})';
-const SUBJECT_CODE_RE = new RegExp(`^ ${ SUBJECT_CODE_PATTERN } $`);
-const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${ SUBJECT_CODE_PATTERN } \\b`, 'g');
+const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|ING\\d+|PRIN\\d+|IOT|AWEB|INTE|[A-Z]{5})';
+const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
+const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set();
+
+const PROGRAM_PREFIX_MAP = [
+    { re: /^TECNOLOGIAS?\s*(?:DE\s*)?(?:LA\s*)?INFORMACION(?:\s+E?\s*INNOVACION\s+DIGITAL)?$/i, code: 'TI' },
+    { re: /^TI$/i, code: 'TI' },
+    { re: /^IDGS$/i, code: 'IDGS' },
+    { re: /^IGDS$/i, code: 'IGDS' },
+    { re: /^IEVND$/i, code: 'IEVND' },
+    { re: /^DESARROLLO(?:\s+Y)?\s*GESTION(?:\s+DE)?\s*SOFTWARE$/i, code: 'DGS' },
+    { re: /^ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?$/i, code: 'EVN' },
+];
 
 // This fallback was originally added so IOT, INTE, and AWEB would still be
 // recognized (as parsing was originally done without a catalog, but rather by
@@ -49,30 +59,61 @@ function createEmptyCatalog() {
     };
 }
 
+function normalizeProgramPrefix(rawPrefix) {
+    const cleaned = cleanText(stripAccents(rawPrefix || '')).toUpperCase();
+    if (!cleaned) return '';
+
+    for (const entry of PROGRAM_PREFIX_MAP) {
+        if (entry.re.test(cleaned)) return entry.code;
+    }
+
+    // Generic fallback for any other program code or multi-word name.
+    const compact = cleaned.replace(/[^A-Z0-9]/g, '');
+    if (/^[A-Z]{2,8}$/.test(compact)) return compact;
+
+    const initials = cleaned
+        .split(/\s+/)
+        .filter(w => w && !/^(DE|DEL|LA|LAS|LOS|Y|E|EN|PARA)$/i.test(w))
+        .map(w => w[0])
+        .join('');
+    return initials || compact;
+}
+
 function normalizeGroupId(rawGroup) {
     let cleaned = cleanText(stripAccents(rawGroup || '')).toUpperCase();
     if (!cleaned) return '';
 
+    // Legacy OCR/typo fix for TI12A..TI18Z.
     cleaned = cleaned.replace(/^T1([24578][A-Z])$/, 'TI$1');
 
-    const longMatch = cleaned.match(/^TECNOLOGIAS?\s*INFORMACION\s*(\d{1,2})\s*([A-Z])$/);
-    if (longMatch) {
-        return `TI${ longMatch[1] }${ longMatch[2] } `;
+    // Match "<Program Name or Code> <1-2 digit grade> <Section letter>".
+    const match = cleaned.match(/^(.+?)\s*(\d{1,2})\s*([A-Z])$/);
+    if (match) {
+        const prefix = normalizeProgramPrefix(match[1]);
+        if (prefix) return `${prefix}${match[2]}${match[3]}`;
     }
 
-    const shortMatch = cleaned.match(/^TI\s*(\d{1,2})\s*([A-Z])$/);
-    if (shortMatch) {
-        return `TI${ shortMatch[1] }${ shortMatch[2] } `;
+    // Match compact "<PREFIX><1-2 digit grade><Section letter>" (e.g. TI4A, IDGS9B, IGDS9B, IEVND10A).
+    const compactMatch = cleaned.match(/^([A-Z]{2,8})(\d{1,2})([A-Z])$/);
+    if (compactMatch) {
+        const prefix = normalizeProgramPrefix(compactMatch[1]);
+        return `${prefix}${compactMatch[2]}${compactMatch[3]}`;
     }
 
-    return cleaned.replace(/\s+/g, '');
+    return cleaned.replace(/[^A-Z0-9]/g, '');
 }
 
 function extractGroupId(fullLines, items) {
+    const groupValuePattern =
+        '([A-ZÁÉÍÓÚÜÑ0-9 ._-]+?\\s*\\d{1,2}\\s*[A-Z]|(?:TI|IDGS|IGDS|IEVND|T1)\\s*\\d{1,2}\\s*[A-Z])';
+
     for (let i = 0; i < fullLines.length; i++) {
         const text = fullLines[i].text;
         const inlineMatch = text.match(
-            /Grupo:\s*(.+?)(?=\s+(?:Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rc|Jueves|Viernes|$))/i
+            new RegExp(
+                `Grupo:\\s*${groupValuePattern}(?=\\s+(?:Asignatura|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rc|Jueves|Viernes|$))`,
+                'i'
+            )
         );
         if (inlineMatch) {
             const candidate = normalizeGroupId(inlineMatch[1]);
@@ -87,18 +128,18 @@ function extractGroupId(fullLines, items) {
 
     const joined = cleanText(items.map(i => i.str).join(' '));
     const fallback = joined.match(
-        /\b((?:TECNOLOGIAS?\s*INFORMACION\s*\d{1,2}\s*[A-Z]|T1[24578][A-Z]|TI\s*\d{1,2}\s*[A-Z]))\b/i
+        /\b((?:TECNOLOGIAS?\s+(?:DE\s+)?INFORMACION|DESARROLLO\s+(?:GESTION(?:\s+DE)?\s+SOFTWARE)|ENTORNOS?\s+VIRTUALES(?:\s+Y)?\s+NEGOCIOS?|IDGS|IGDS|IEVND|T1[24578]|TI)\s*\d{1,2}\s*[A-Z])\b/i
     );
     return fallback ? normalizeGroupId(fallback[1]) : '';
 }
 
 function getTermKeyForGroup(groupId) {
     const cleaned = normalizeGroupId(groupId);
-    const m = cleaned.match(/^(?:TI|TECNOLOGIASINFORMACION)(\d{1,2})[A-Z]$/);
+    const m = cleaned.match(/^[A-Z]{2,8}(\d{1,2})[A-Z]$/);
     if (!m) return null;
     const grade = parseInt(m[1], 10);
-    if (grade === 6) return null;
-    if (grade >= 1 && grade <= 10) return `term${ grade } `;
+    if (grade === 6 || grade === 11) return null;
+    if (grade >= 1 && grade <= 10) return `term${grade}`;
     return null;
 }
 
@@ -156,13 +197,6 @@ export async function loadKnownSubjects(url = '/Content/parser/known-subjects.js
     return knownCatalogCache;
 }
 
-// Patch: remove once there are only TI groups (May 2027)
-function isTiGroup(groupId) {
-    const normalized = normalizeGroupId(groupId);
-    return /^TI\d{1,2}[A-Z]$/i.test(normalized)
-        || /^(?:TI|TECNOLOGIASINFORMACION)/i.test((groupId || '').replace(/\s+/g, ''));
-}
-
 function cleanText(text) {
     return (text || '').replace(/\s+/g, ' ').trim();
 }
@@ -206,7 +240,7 @@ function normalizeTime(raw) {
     const m = (raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
     if (!m) return null;
     const h = m[1].padStart(2, '0');
-    return `${ h }:${ m[2] }:00`;
+    return `${h}:${m[2]}:00`;
 }
 
 function normalizeSubjectCode(raw) {
@@ -328,7 +362,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
 
     const groupId = extractGroupId(fullLines, items);
     if (!groupId) {
-        warnings.push(`Page ${ pageNum }: missing Group ID.`);
+        warnings.push(`Page ${pageNum}: missing Group ID.`);
         addNullReason(nullReasons, {
             scope: 'group',
             page: pageNum,
@@ -473,7 +507,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
                     }
                     currentSubject = entries[entries.length - 1];
                 } else if (currentSubject && !lookupSubjectEntry(catalog, currentSubject.code, groupId) && line.length <= 60) {
-                    currentSubject.name = cleanText(`${ currentSubject.name } ${ line } `);
+                    currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
                 }
             }
         }
@@ -598,7 +632,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
                         startTime,
                         field: 'subjectCode',
                         reason: 'subject_not_in_catalog',
-                        detail: `${ subjectCode } (${ cellText })`
+                        detail: `${subjectCode} (${cellText})`
                     });
                 }
 
@@ -634,7 +668,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
         }
     } else {
         warnings.push(
-            `Page ${ pageNum } (${ groupId }): grid mismatch(days = ${ dayAnchors.length }, times = ${ timeSlots.length }).`
+            `Page ${pageNum} (${groupId}): grid mismatch (days=${dayAnchors.length}, times=${timeSlots.length}).`
         );
         addNullReason(nullReasons, {
             scope: 'page',
@@ -642,7 +676,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
             groupId,
             field: 'sessions',
             reason: 'grid_mismatch',
-            detail: `days = ${ dayAnchors.length }, times = ${ timeSlots.length } `
+            detail: `days=${dayAnchors.length}, times=${timeSlots.length}`
         });
     }
 
@@ -712,28 +746,15 @@ export async function parseSchedulePdf(file, onProgress) {
             }
         }
 
-        // TODO(2027-05): Remove this entire TI-only guard and its else branch (plus isTiGroup)
-        // once 2027-1 non-TI imports are no longer needed.
-        if (isTiGroup(parsed.group.id)) {
-            for (const sub of parsed.subjects) {
-                const code = normalizeSubjectCode(sub.code);
-                if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
-                const catalogEntry = lookupSubjectEntry(catalog, code, parsed.group.id);
-                const name = catalogEntry ? catalogEntry.fullName : sub.name;
-                const prev = subjectsMap.get(code);
-                if (!prev || name.length > prev.name.length) {
-                    subjectsMap.set(code, { code, name });
-                }
+        for (const sub of parsed.subjects) {
+            const code = normalizeSubjectCode(sub.code);
+            if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
+            const catalogEntry = lookupSubjectEntry(catalog, code, parsed.group.id);
+            const name = catalogEntry ? catalogEntry.fullName : sub.name;
+            const prev = subjectsMap.get(code);
+            if (!prev || name.length > prev.name.length) {
+                subjectsMap.set(code, { code, name });
             }
-        } else {
-            addNullReason(nullReasons, {
-                scope: 'page',
-                page: p,
-                groupId: parsed.group.id,
-                field: 'subjects',
-                reason: 'temp_patch_non_ti_group',
-                detail: 'Skipped subject legend merge for non-TI group.'
-            });
         }
 
         for (const s of parsed.sessions) {
