@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
 import TesseractEsm from 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
+
 const createWorker = TesseractEsm?.createWorker ?? TesseractEsm?.default?.createWorker;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -88,6 +89,12 @@ function normalizeGroupId(rawGroup) {
     // Legacy OCR/typo fix for TI12A..TI18Z.
     cleaned = cleaned.replace(/^T1([24578][A-Z])$/, 'TI$1');
 
+    // Common OCR misread of TI1A..TI1Z as TMA / TM<section>.
+    if (cleaned === 'TMA') {
+        cleaned = 'TI1A';
+    }
+    cleaned = cleaned.replace(/^TM([A-Z])$/, 'TI1$1');
+
     // Match "<Program Name or Code> <1-2 digit grade> <Section letter>".
     const match = cleaned.match(/^(.+?)\s*(\d{1,2})\s*([A-Z])$/);
     if (match) {
@@ -121,7 +128,7 @@ function extractGroupId(fullLines, items) {
             if (candidate) return candidate;
         }
 
-        if (/^Grupo\s*:\s*$/i.test(normText) && i + 1 < fullLines.length) {
+        if (/^Grupo\s*:?\s*$/i.test(normText) && i + 1 < fullLines.length) {
             const candidate = normalizeGroupId(fullLines[i + 1].text);
             if (candidate) return candidate;
         }
@@ -138,10 +145,10 @@ function extractGroupId(fullLines, items) {
         if (candidate) return candidate;
     }
 
-    // 2) Match compact group codes (TI1A, IDGS9B, IGDS9B, IEVND10A, T14A, etc.)
+    // 2) Match compact group codes (TI1A, IDGS9B, IGDS9B, IEVND10A, T14A, TMA, etc.)
     // Remove IDGS, IGDS, and IEVND after 04/2027, as they are no longer used in the new curriculum.
     const codeMatch = joined.match(
-        /\b((?:T1[24578]|TI|IDGS|IGDS|IEVND|[A-Z]{3,6})\s*\d{1,2}\s*[A-Z])\b/i
+        /\b((?:T1[24578]|TI|IDGS|IGDS|IEVND|TMA|TM[A-Z]|[A-Z]{3,6})\s*\d{1,2}\s*[A-Z]|TMA)\b/i
     );
     return codeMatch ? normalizeGroupId(codeMatch[1]) : '';
 }
@@ -362,7 +369,7 @@ function getSubjectColumnBands(items, legendTopY, legendBottomY) {
     ];
 }
 
-async function renderPageToCanvas(page, scale = 2.0) {
+async function renderPageToCanvas(page, scale = 3.0) {
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement('canvas');
     canvas.width = viewport.width;
@@ -384,7 +391,7 @@ async function getOcrItemsForPage(page, pageNum, worker, warnings, nullReasons) 
         detail: msg
     });
 
-    const canvas = await renderPageToCanvas(page, 2.0);
+    const canvas = await renderPageToCanvas(page, 3.0);
     const { data } = await worker.recognize(canvas);
 
     const words = data?.words || [];
@@ -407,11 +414,8 @@ async function getOcrItemsForPage(page, pageNum, worker, warnings, nullReasons) 
 }
 
 // Parse a single PDF page and extract the schedule information.
-function parsePage(items, warnings, nullReasons, pageNum, catalog) {
+function parsePage(items, warnings, nullReasons, pageNum, catalog, usedOcr = false) {
     const rows = groupItemsByRow(items);
-    if (pageNum === 1) {
-        console.log('[page 1 raw]', { count: items.length, sample: items[0] });
-    }
     const fullLines = rows.map(r => ({
         y: r.y,
         text: cleanText(r.items.map(i => i.str).join(' '))
@@ -422,9 +426,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
 
     const groupId = extractGroupId(fullLines, items);
     if (!groupId) {
-        if (pageNum === 1) {
-            console.log(`[page 1 debug] ${groupId || 'NO_ID'} lines:`, fullLines.slice(0, 8).map(l => l.text));
-        }
+        console.log(`[page ${pageNum} debug] NO_ID (usedOcr=${usedOcr}) lines:`, fullLines.slice(0, 8).map(l => l.text));
         warnings.push(`Page ${pageNum}: missing Group ID.`);
         addNullReason(nullReasons, {
             scope: 'group',
@@ -793,18 +795,30 @@ export async function parseSchedulePdf(file, onProgress) {
             const page = await pdf.getPage(p);
             const content = await page.getTextContent();
             let items = content.items || [];
+            let usedOcr = false;
 
             if (items.length === 0) {
+                usedOcr = true;
                 if (!ocrWorker) {
                     if (typeof createWorker !== 'function') {
                         throw new Error('Tesseract createWorker could not be resolved from ESM bundle.');
                     }
-                    ocrWorker = await createWorker('spa');
+                    ocrWorker = await createWorker('spa', 1, {
+                        logger: () => { }
+                    });
+                    await ocrWorker.setParameters({
+                        preserve_interword_spaces: '1'
+                    });
                 }
                 items = await getOcrItemsForPage(page, p, ocrWorker, warnings, nullReasons);
             }
 
-            const parsed = parsePage(items, warnings, nullReasons, p, catalog);
+            const parsed = parsePage(items, warnings, nullReasons, p, catalog, usedOcr);
+            console.log(
+                parsed
+                    ? `[page ${p}] OK (${usedOcr ? 'OCR' : 'TEXT'}) group=${parsed.group.id} sessions=${parsed.sessions.length}`
+                    : `[page ${p}] FAIL (${usedOcr ? 'OCR' : 'TEXT'}) missing groupId`
+            );
             if (!parsed) continue;
 
             periodName = parsed.period || periodName;
