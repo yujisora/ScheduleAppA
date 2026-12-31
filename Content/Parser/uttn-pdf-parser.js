@@ -8,15 +8,107 @@ const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
 const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set();
 
-const FALLBACK_SUBJECTS = new Map([
-    ['IOT', 'INTERNET DE LAS COSAS'],
-    ['INTE', 'INTEGRADORA'],
-    ['AWEB', 'APLICACION WEB ORIENTADA A SERVICIOS']
-]);
+// This fallback was originally added so IOT, INTE, and AWEB could still be
+// recognized when known-subjects.json was missing, failed to load, or did not
+// contain those entries.
+//
+// It was removed as an active fallback because these subjects are now mapped
+// in known-subjects.json, which is the single source of truth. Keeping the
+// hard-coded values here could hide catalog errors or cause the mappings to
+// become inconsistent.
+//
+// const FALLBACK_SUBJECTS = new Map([
+//     ['IOT', { pdfName: 'INTERNET DE LAS COSAS', fullName: 'INTERNET DE LAS COSAS' }],
+//     ['INTE', { pdfName: 'INTEGRADORA', fullName: 'INTEGRADORA' }],
+//     ['AWEB', { pdfName: 'APLICACION WEB ORIENTADA', fullName: 'APLICACION WEB ORIENTADA A SERVICIOS' }]
+// ]);
 
-// Remove alongside the TI-only guard in parseSchedulePdf once 2027-1 non-TI imports are no longer needed.
+let knownCatalogCache = null;
+
+function createEmptyCatalog() {
+    return {
+        all: new Map(),
+        byTerm: {
+            term1: new Map(),
+            term2: new Map(),
+            term3: new Map(),
+            term4: new Map(),
+            term5: new Map(),
+            term7: new Map(),
+            term8: new Map(),
+            term9: new Map(),
+            term10: new Map()
+        }
+    };
+}
+
+function getTermKeyForGroup(groupId) {
+    const cleaned = (groupId || '').toUpperCase().replace(/\s+/g, '');
+    const m = cleaned.match(/^(?:TI|TECNOLOGIASINFORMACION)(\d{1,2})[A-Z]$/);
+    if (!m) return null;
+    const grade = parseInt(m[1], 10);
+    if (grade === 6) return null;
+    if (grade >= 1 && grade <= 10) return `term${grade}`;
+    return null;
+}
+
+function lookupSubjectEntry(catalog, code, groupId) {
+    if (!catalog || !code) return null;
+    const termKey = getTermKeyForGroup(groupId);
+    if (termKey && catalog.byTerm[termKey]?.has(code)) {
+        return catalog.byTerm[termKey].get(code);
+    }
+    return catalog.all.get(code) || null;
+}
+
+export async function loadKnownSubjects(url = '/Content/parser/known-subjects.json') {
+    if (knownCatalogCache) return knownCatalogCache;
+
+    const catalog = createEmptyCatalog();
+
+    try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) {
+            knownCatalogCache = catalog;
+            return knownCatalogCache;
+        }
+
+        const data = await res.json();
+        const terms = data?.terms || {};
+
+        for (const [termKey, entries] of Object.entries(terms)) {
+            if (!entries || typeof entries !== 'object') continue;
+            if (!catalog.byTerm[termKey]) {
+                catalog.byTerm[termKey] = new Map();
+            }
+
+            for (const [rawCode, value] of Object.entries(entries)) {
+                const code = normalizeSubjectCode(rawCode);
+                if (!code) continue;
+
+                const pdfName = cleanText(
+                    typeof value === 'string' ? value : (value?.pdfName || value?.fullName || code)
+                );
+                const fullName = cleanText(
+                    typeof value === 'string' ? value : (value?.fullName || value?.pdfName || code)
+                );
+
+                const entry = { pdfName, fullName };
+                catalog.byTerm[termKey].set(code, entry);
+                catalog.all.set(code, entry);
+            }
+        }
+    } catch {
+        // Return an empty catalog when known-subjects.json cannot be loaded.
+    }
+
+    knownCatalogCache = catalog;
+    return knownCatalogCache;
+}
+
+// Patch: remove once there are only TI groups (May 2027)
 function isTiGroup(groupId) {
-    return /^TI/i.test((groupId || '').trim());
+    return /^(?:TI|TECNOLOGIASINFORMACION)/i.test((groupId || '').replace(/\s+/g, ''));
 }
 
 function cleanText(text) {
@@ -158,7 +250,7 @@ function getSubjectColumnBands(items, legendTopY, legendBottomY) {
     ];
 }
 
-function parsePage(items, warnings, nullReasons, pageNum) {
+function parsePage(items, warnings, nullReasons, pageNum, catalog) {
     const rows = groupItemsByRow(items);
     const fullLines = rows.map(r => ({
         y: r.y,
@@ -170,9 +262,9 @@ function parsePage(items, warnings, nullReasons, pageNum) {
 
     let groupId = '';
     for (const l of fullLines) {
-        const m = l.text.match(/Grupo:\s*([A-Z0-9]+)/i);
+        const m = l.text.match(/Grupo:\s*([A-Z0-9 ]+)/i);
         if (m) {
-            groupId = m[1].toUpperCase();
+            groupId = cleanText(m[1]).toUpperCase();
             break;
         }
     }
@@ -315,10 +407,13 @@ function parsePage(items, warnings, nullReasons, pageNum) {
                 const entries = splitSubjectLegendLine(line);
                 if (entries.length > 0) {
                     for (const entry of entries) {
-                        subjects.push(entry);
+                        const catalogEntry = lookupSubjectEntry(catalog, entry.code, groupId);
+                        if (!catalogEntry) {
+                            subjects.push(entry);
+                        }
                     }
                     currentSubject = entries[entries.length - 1];
-                } else if (currentSubject && line.length <= 60) {
+                } else if (currentSubject && !lookupSubjectEntry(catalog, currentSubject.code, groupId) && line.length <= 60) {
                     currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
                 }
             }
@@ -355,7 +450,7 @@ function parsePage(items, warnings, nullReasons, pageNum) {
                         .join(' ')
                 );
 
-                const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3})\b/i);
+                const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3}|A\d{2})\b/i);
                 const room = roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : null;
 
                 if (isRecessSlot(startTime, endTime)) {
@@ -418,12 +513,11 @@ function parsePage(items, warnings, nullReasons, pageNum) {
                     .map(normalizeSubjectCode)
                     .filter(Boolean);
 
-                const legendOrFallbackMatch = validTokens.find(
-                    tok => legendCodes.has(tok) || FALLBACK_SUBJECTS.has(tok)
-                );
+                const catalogMatch = validTokens.find(tok => Boolean(lookupSubjectEntry(catalog, tok, groupId)));
+                const legendMatch = catalogMatch || validTokens.find(tok => legendCodes.has(tok));
 
-                const subjectCode = legendOrFallbackMatch || validTokens[0] || null;
-                const isKnownSubject = Boolean(legendOrFallbackMatch);
+                const subjectCode = legendMatch || validTokens[0] || null;
+                const isKnownSubject = Boolean(legendMatch);
 
                 if (!subjectCode) {
                     addNullReason(nullReasons, {
@@ -444,7 +538,7 @@ function parsePage(items, warnings, nullReasons, pageNum) {
                         dayOfWeek: day,
                         startTime,
                         field: 'subjectCode',
-                        reason: 'subject_not_in_legend',
+                        reason: 'subject_not_in_catalog',
                         detail: `${subjectCode} (${cellText})`
                     });
                 }
@@ -523,6 +617,7 @@ function parsePage(items, warnings, nullReasons, pageNum) {
 }
 
 export async function parseSchedulePdf(file, onProgress) {
+    const catalog = await loadKnownSubjects();
     const buffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
 
@@ -538,7 +633,7 @@ export async function parseSchedulePdf(file, onProgress) {
         if (onProgress) onProgress(p, pdf.numPages);
         const page = await pdf.getPage(p);
         const content = await page.getTextContent();
-        const parsed = parsePage(content.items, warnings, nullReasons, p);
+        const parsed = parsePage(content.items, warnings, nullReasons, p, catalog);
         if (!parsed) continue;
 
         periodName = parsed.period || periodName;
@@ -563,9 +658,11 @@ export async function parseSchedulePdf(file, onProgress) {
             for (const sub of parsed.subjects) {
                 const code = normalizeSubjectCode(sub.code);
                 if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
+                const catalogEntry = lookupSubjectEntry(catalog, code, parsed.group.id);
+                const name = catalogEntry ? catalogEntry.fullName : sub.name;
                 const prev = subjectsMap.get(code);
-                if (!prev || sub.name.length > prev.name.length) {
-                    subjectsMap.set(code, { code, name: sub.name });
+                if (!prev || name.length > prev.name.length) {
+                    subjectsMap.set(code, { code, name });
                 }
             }
         } else {
@@ -587,8 +684,12 @@ export async function parseSchedulePdf(file, onProgress) {
             const code = (isRecess || isEmpty) ? '' : normalizeSubjectCode(s.subjectCode);
             const validTeacher = Number.isInteger(s.teacherId) && s.teacherId > 0 && s.teacherId <= 999;
 
-            if (!isRecess && !isEmpty && code && FALLBACK_SUBJECTS.has(code) && !subjectsMap.has(code)) {
-                subjectsMap.set(code, { code, name: FALLBACK_SUBJECTS.get(code) });
+            if (!isRecess && !isEmpty && code && !subjectsMap.has(code)) {
+                const catalogEntry = lookupSubjectEntry(catalog, code, s.groupId);
+
+                if (catalogEntry) {
+                    subjectsMap.set(code, { code, name: catalogEntry.fullName });
+                }
             }
 
             sessions.push({

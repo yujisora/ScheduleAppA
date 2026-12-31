@@ -1,0 +1,256 @@
+{
+  "terms": {
+    "term1": {
+      "COYHA": {
+        "pdfName": "COMUNICACION Y HABILIDAD",
+        "fullName": "COMUNICACION Y HABILIDADES"
+      },
+      "DEHYV": {
+        "pdfName": "DESARROLLO HUMANO Y VALO",
+        "fullName": "DESARROLLO HUMANO Y VALORES"
+      },
+      "FISIC": {
+        "pdfName": "FISICA",
+        "fullName": "FISICA"
+      },
+      "FUNMA": {
+        "pdfName": "FUNDAMENTOS MATEMATICOS",
+        "fullName": "FUNDAMENTOS MATEMATICOS"
+      },
+      "FUNPR": {
+        "pdfName": "FUNDAMENTOS DE PROGRAMAC",
+        "fullName": "FUNDAMENTOS DE PROGRAMACION"
+      },
+      "FURED": {
+        "pdfName": "FUNDAMENTO DE REDES",
+        "fullName": "FUNDAMENTO DE REDES"
+      },
+      "INGL1": {
+        "pdfName": "INGLÉS I",
+        "fullName": "INGLES I"
+      }
+    },
+    "term2": {
+      "CALDI": {
+        "pdfName": "CALCULO DIFERENCIAL",
+        "fullName": "CALCULO DIFERENCIAL"
+      },
+      "CONER": {
+        "pdfName": "CONMUTACION Y ENRUTAMIEN",
+        "fullName": "CONMUTACION Y ENRUTAMIENTO"
+      },
+      "HASMC": {
+        "pdfName": "HABILIDADES SOCIOEMOCION",
+        "fullName": "HABILIDADES SOCIOEMOCIONALES"
+      },
+      "INGL2": {
+        "pdfName": "INGLES II",
+        "fullName": "INGLES II"
+      },
+      "PREST": {
+        "pdfName": "PROGRAMACION ESTRUCTURAD",
+        "fullName": "PROGRAMACION ESTRUCTURADA"
+      },
+      "PROES": {
+        "pdfName": "PROBABILIDAD Y ESTADISTI",
+        "fullName": "PROBABILIDAD Y ESTADISTICA"
+      },
+      "SISOP": {
+        "pdfName": "SISTEMAS OPERATIVOS",
+        "fullName": "SISTEMAS OPERATIVOS"
+      }
+    },
+    "term3": {
+      "BADAT": {
+        "pdfName": "BASE DE DATOS",
+        "fullName": "BASE DE DATOS"
+      },
+      "CALIN": {
+        "pdfName": "CALCULO INTEGRAL",
+        "fullName": "CALCULO INTEGRAL"
+      },
+      "DEPTD": {
+        "pdfName": "DESARROLLO PENSAMIENTO Y",
+        "fullName": "DESARROLLO DEL PENSAMIENTO Y TOMA DE DECISIONES"
+      },
+      "INGL3": {
+        "pdfName": "INGLÉS III",
+        "fullName": "INGLES III"
+      },
+      "PINT1": {
+        "pdfName": "PROYECTO INTEGRADOR I",
+        "fullName": "PROYECTO INTEGRADOR I"
+      },
+      "PROOB": {
+        "pdfName": "PROGRAMACION ORIENTADA A",
+        "fullName": "PROGRAMACION ORIENTADA A OBJETOS"
+      },
+      "TOCDS": {
+        "pdfName": "TOPICOS DE CALIDAD PARA",
+        "fullName": "TOPICOS DE CALIDAD PARA EL DESARROLLO DE SOFTWARE"
+      }
+    },
+    "term4": {
+      "ANADS": {
+        "pdfName": "ANALISIS DE DISEÑO DE SO",
+        "fullName": "ANALISIS DE DISENO DE SOFTWARE"
+      },
+      "APWEB": {
+        "pdfName": "APLICACIONES WEB",
+        "fullName": "APLICACIONES WEB"
+      },
+      "CALVV": {
+        "pdfName": "CALCULO DE VARIAS VARIAB",
+        "fullName": "CALCULO DE VARIAS VARIABLES"
+      },
+      "CENDA": {
+        "pdfName": "CENTRO DE DATOS",
+        "fullName": "CENTRO DE DATOS"
+      },
+      "DEAPM": {
+        "pdfName": "DESARROLLO DE APLICACION",
+        "fullName": "DESARROLLO DE APLICACIONES MOVILES"
+      },
+      "DIDPA": {
+        "pdfName": "DISEÑO DIGITAL Y PRODUCC",
+        "fullName": "DISENO DIGITAL Y PRODUCCION AUDIOVISUAL"
+      },
+      "ESCRE": {
+        "pdfName": "ESCALABILIDAD DE REDES",
+        "fullName": "ESCALABILIDAD DE REDES"
+      },
+      "ESDAT": {
+        "pdfName": "ESTRUCTURA DE DATOS",
+        "fullName": "ESTRUCTURA DE DATOS"
+      },
+      "ETIPR": {
+        "pdfName": "ETICA PROFESIONAL",
+        "fullName": "ETICA PROFESIONAL"
+      },
+      "INFRD": {
+        "pdfName": "INFRAESTRUCTURA DE REDES",
+        "fullName": "INFRAESTRUCTURA DE REDES"
+      },
+      "INGL4": {
+        "pdfName": "INGLÉS IV",
+        "fullName": "INGLES IV"
+      },
+      "MEDIG": {
+        "pdfName": "MERCADOTECNIA DIGITAL",
+        "fullName": "MERCADOTECNIA DIGITAL"
+      },
+      "MOYAD": {
+        "pdfName": "MODELADO Y ANIMACIÓN DIG",
+        "fullName": "MODELADO Y ANIMACION DIGITAL"
+      },
+      "PRORE": {
+        "pdfName": "PROGRAMACION DE REDES",
+        "fullName": "PROGRAMACION DE REDES"
+      }
+    },
+    "term5": {
+      "AREAU": {
+        "pdfName": "APLICACION DE REALIDAD A",
+        "fullName": "APLICACION DE REALIDAD AUMENTADA"
+      },
+      "AREVI": {
+        "pdfName": "APLICACIONES DE REALIDAD",
+        "fullName": "APLICACIONES DE REALIDAD VIRTUAL"
+      },
+      "AWEB": {
+        "pdfName": "APLICACION WEB ORIENTADA",
+        "fullName": "APLICACION WEB ORIENTADA A SERVICIOS"
+      },
+      "BDAVA": {
+        "pdfName": "BASE DE DATROS AVANZADAS",
+        "fullName": "BASE DE DATOS AVANZADAS"
+      },
+      "COMNU": {
+        "pdfName": "COMPUTO EN LA NUBE",
+        "fullName": "COMPUTO EN LA NUBE"
+      },
+      "COREW": {
+        "pdfName": "CONEXION DE REDES WAN",
+        "fullName": "CONEXION DE REDES WAN"
+      },
+      "ECUDI": {
+        "pdfName": "ECUACIONES DIFERENCIALES",
+        "fullName": "ECUACIONES DIFERENCIALES"
+      },
+      "EYMDS": {
+        "pdfName": "ESTANDARES Y METRICAS DE",
+        "fullName": "ESTANDARES Y METRICAS DE CALIDAD"
+      },
+      "FDWEB": {
+        "pdfName": "FRAMEWORKS PARA EL DESAR",
+        "fullName": "FRAMEWORKS PARA EL DESARROLLO WEB"
+      },
+      "INGL5": {
+        "pdfName": "INGLES V",
+        "fullName": "INGLES V"
+      },
+      "LIEAR": {
+        "pdfName": "LIDERAZGO DE EQUIPOS DE",
+        "fullName": "LIDERAZGO DE EQUIPOS DE ALTO RENDIMIENTO"
+      },
+      "PRIN2": {
+        "pdfName": "PROYECTO INTEGRADOR II",
+        "fullName": "PROYECTO INTEGRADOR II"
+      },
+      "SEGRE": {
+        "pdfName": "SEGURIDAD EN REDES",
+        "fullName": "SEGURIDAD EN REDES"
+      }
+    },
+    "term7": {
+      "FORPR": {
+        "pdfName": "FORMULACION DE PROYECTOS",
+        "fullName": "FORMULACION DE PROYECTOS"
+      },
+      "FUNIA": {
+        "pdfName": "FUNDAMENTOS DE IA",
+        "fullName": "FUNDAMENTOS DE IA"
+      },
+      "INGL6": {
+        "pdfName": "INGLES VI",
+        "fullName": "INGLES VI"
+      },
+      "OPTA1": {
+        "pdfName": "OPTATIVA I",
+        "fullName": "OPTATIVA I"
+      },
+      "TECDI": {
+        "pdfName": "TECNOLOGIAS DISRUPTIVAS",
+        "fullName": "TECNOLOGIAS DISRUPTIVAS"
+      }
+    },
+    "term8": {
+      "ELEDI": {
+        "pdfName": "ELECTRONICA DIGITAL",
+        "fullName": "ELECTRONICA DIGITAL"
+      },
+      "EYLTI": {
+        "pdfName": "ETICA Y LEGISLACION EN T",
+        "fullName": "ETICA Y LEGISLACION EN TI"
+      },
+      "GEPTI": {
+        "pdfName": "GESTION DE PROYECTOS DE",
+        "fullName": "GESTION DE PROYECTOS DE TI"
+      },
+      "HABGE": {
+        "pdfName": "HABILIDADES GERENCIALES",
+        "fullName": "HABILIDADES GERENCIALES"
+      },
+      "INFOR": {
+        "pdfName": "INFORMATICA FORENSE",
+        "fullName": "INFORMATICA FORENSE"
+      },
+      "IOT": {
+        "pdfName": "INTERNET DE LAS COSAS",
+        "fullName": "INTERNET DE LAS COSAS"
+      }
+    },
+    "term9": {},
+    "term10": {}
+  }
+}
