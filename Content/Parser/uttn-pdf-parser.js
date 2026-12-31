@@ -1,4 +1,5 @@
 import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
+import { createWorker } from 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
@@ -358,6 +359,50 @@ function getSubjectColumnBands(items, legendTopY, legendBottomY) {
         { left: -Infinity, right: fallbackX, topY: legendTopY + 4, bottomY: legendBottomY },
         { left: fallbackX, right: Infinity, topY: legendTopY + 4, bottomY: legendBottomY }
     ];
+}
+
+async function renderPageToCanvas(page, scale = 2.0) {
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return canvas;
+}
+
+async function getOcrItemsForPage(page, pageNum, worker, warnings, nullReasons) {
+    const msg = `Page ${pageNum}: no embedded PDF text found; using OCR fallback.`;
+    console.error(`[OCR FALLBACK] ${msg}`);
+    warnings.push(msg);
+    addNullReason(nullReasons, {
+        scope: 'page',
+        page: pageNum,
+        field: 'textContent',
+        reason: 'ocr_fallback_used',
+        detail: msg
+    });
+
+    const canvas = await renderPageToCanvas(page, 2.0);
+    const { data } = await worker.recognize(canvas);
+
+    const words = data?.words || [];
+    if (words.length > 0) {
+        return words
+            .map(w => ({
+                str: cleanText(w.text),
+                transform: [1, 0, 0, 1, w.bbox?.x0 ?? 0, -(w.bbox?.y0 ?? 0)]
+            }))
+            .filter(i => i.str);
+    }
+
+    const lines = data?.lines || [];
+    return lines
+        .map(l => ({
+            str: cleanText(l.text),
+            transform: [1, 0, 0, 1, l.bbox?.x0 ?? 0, -(l.bbox?.y0 ?? 0)]
+        }))
+        .filter(i => i.str);
 }
 
 // Parse a single PDF page and extract the schedule information.
@@ -739,64 +784,80 @@ export async function parseSchedulePdf(file, onProgress) {
     const subjectsMap = new Map();
     const sessions = [];
     let periodName = 'ENERO - ABRIL 2027';
+    let ocrWorker = null;
 
-    for (let p = 1; p <= pdf.numPages; p++) {
-        if (onProgress) onProgress(p, pdf.numPages);
-        const page = await pdf.getPage(p);
-        const content = await page.getTextContent();
-        const parsed = parsePage(content.items, warnings, nullReasons, p, catalog);
-        if (!parsed) continue;
+    try {
+        for (let p = 1; p <= pdf.numPages; p++) {
+            if (onProgress) onProgress(p, pdf.numPages);
+            const page = await pdf.getPage(p);
+            const content = await page.getTextContent();
+            let items = content.items || [];
 
-        periodName = parsed.period || periodName;
-
-        const prevGroup = groupsMap.get(parsed.group.id);
-        groupsMap.set(parsed.group.id, {
-            id: parsed.group.id,
-            tutorName: parsed.group.tutorName ?? prevGroup?.tutorName ?? null
-        });
-
-        for (const t of parsed.teachers) {
-            if (!Number.isInteger(t.id) || t.id <= 0 || t.id > 999 || !t.name) continue;
-            const prev = teachersMap.get(t.id);
-            if (!prev || t.name.length > prev.name.length) {
-                teachersMap.set(t.id, { id: t.id, name: t.name });
+            if (items.length === 0) {
+                if (!ocrWorker) {
+                    ocrWorker = await createWorker('spa');
+                }
+                items = await getOcrItemsForPage(page, p, ocrWorker, warnings, nullReasons);
             }
-        }
 
-        for (const sub of parsed.subjects) {
-            const code = normalizeSubjectCode(sub.code);
-            if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
-            const catalogEntry = lookupSubjectEntry(catalog, code, parsed.group.id);
-            const name = catalogEntry ? catalogEntry.fullName : sub.name;
-            const prev = subjectsMap.get(code);
-            if (!prev || name.length > prev.name.length) {
-                subjectsMap.set(code, { code, name });
-            }
-        }
+            const parsed = parsePage(items, warnings, nullReasons, p, catalog);
+            if (!parsed) continue;
 
-        for (const s of parsed.sessions) {
-            if (!s.groupId) continue;
+            periodName = parsed.period || periodName;
 
-            const isRecess = s.status === 'RECESS';
-            const isEmpty = !isRecess && (s.status === 'EMPTY' || s.subjectCode === '');
-            const code = (isRecess || isEmpty) ? '' : normalizeSubjectCode(s.subjectCode);
-            const validTeacher = Number.isInteger(s.teacherId) && s.teacherId > 0 && s.teacherId <= 999;
+            const prevGroup = groupsMap.get(parsed.group.id);
+            groupsMap.set(parsed.group.id, {
+                id: parsed.group.id,
+                tutorName: parsed.group.tutorName ?? prevGroup?.tutorName ?? null
+            });
 
-            if (!isRecess && !isEmpty && code && !subjectsMap.has(code)) {
-                const catalogEntry = lookupSubjectEntry(catalog, code, s.groupId);
-
-                if (catalogEntry) {
-                    subjectsMap.set(code, { code, name: catalogEntry.fullName });
+            for (const t of parsed.teachers) {
+                if (!Number.isInteger(t.id) || t.id <= 0 || t.id > 999 || !t.name) continue;
+                const prev = teachersMap.get(t.id);
+                if (!prev || t.name.length > prev.name.length) {
+                    teachersMap.set(t.id, { id: t.id, name: t.name });
                 }
             }
 
-            sessions.push({
-                ...s,
-                subjectCode: (isRecess || isEmpty) ? '' : code,
-                teacherId: validTeacher ? s.teacherId : null,
-                room: extractRoomNumber(s.room),
-                status: isRecess ? 'RECESS' : (isEmpty ? 'EMPTY' : (s.status || 'NEEDS_REVIEW'))
-            });
+            for (const sub of parsed.subjects) {
+                const code = normalizeSubjectCode(sub.code);
+                if (!code || !hasMeaningfulSubjectTitle(sub.name)) continue;
+                const catalogEntry = lookupSubjectEntry(catalog, code, parsed.group.id);
+                const name = catalogEntry ? catalogEntry.fullName : sub.name;
+                const prev = subjectsMap.get(code);
+                if (!prev || name.length > prev.name.length) {
+                    subjectsMap.set(code, { code, name });
+                }
+            }
+
+            for (const s of parsed.sessions) {
+                if (!s.groupId) continue;
+
+                const isRecess = s.status === 'RECESS';
+                const isEmpty = !isRecess && (s.status === 'EMPTY' || s.subjectCode === '');
+                const code = (isRecess || isEmpty) ? '' : normalizeSubjectCode(s.subjectCode);
+                const validTeacher = Number.isInteger(s.teacherId) && s.teacherId > 0 && s.teacherId <= 999;
+
+                if (!isRecess && !isEmpty && code && !subjectsMap.has(code)) {
+                    const catalogEntry = lookupSubjectEntry(catalog, code, s.groupId);
+
+                    if (catalogEntry) {
+                        subjectsMap.set(code, { code, name: catalogEntry.fullName });
+                    }
+                }
+
+                sessions.push({
+                    ...s,
+                    subjectCode: (isRecess || isEmpty) ? '' : code,
+                    teacherId: validTeacher ? s.teacherId : null,
+                    room: extractRoomNumber(s.room),
+                    status: isRecess ? 'RECESS' : (isEmpty ? 'EMPTY' : (s.status || 'NEEDS_REVIEW'))
+                });
+            }
+        }
+    } finally {
+        if (ocrWorker) {
+            await ocrWorker.terminate();
         }
     }
 
