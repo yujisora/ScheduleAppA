@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
-import { createWorker } from 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
+import TesseractEsm from 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
+const createWorker = TesseractEsm?.createWorker ?? TesseractEsm?.default?.createWorker;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
@@ -795,6 +796,9 @@ export async function parseSchedulePdf(file, onProgress) {
 
             if (items.length === 0) {
                 if (!ocrWorker) {
+                    if (typeof createWorker !== 'function') {
+                        throw new Error('Tesseract createWorker could not be resolved from ESM bundle.');
+                    }
                     ocrWorker = await createWorker('spa');
                 }
                 items = await getOcrItemsForPage(page, p, ocrWorker, warnings, nullReasons);
