@@ -3,7 +3,7 @@ import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build
 pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|PRIN\\d+|IOT|INTE|[A-Z]{5})';
+const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|PRIN\\d+|IOT|AWEB|INTE|[A-Z]{5})';
 const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
 const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set(['BDAVA']);
@@ -11,6 +11,7 @@ const IGNORED_SUBJECT_CODES = new Set(['BDAVA']);
 const FALLBACK_SUBJECTS = new Map([
     ['IOT', 'INTERNET DE LAS COSAS'],
     ['INTE', 'INTEGRADORA']
+    ['AWEB', 'APLICACIONES WEB ORIENTADA']
 ]);
 
 function cleanText(text) {
