@@ -141,6 +141,10 @@
     <Compile Include="Migrations\202612302159491_UpdateScheduleModel.Designer.cs">
       <DependentUpon>202612302159491_UpdateScheduleModel.cs</DependentUpon>
     </Compile>
+    <Compile Include="Migrations\202612310000069_SyncClassSessionColumns.cs" />
+    <Compile Include="Migrations\202612310000069_SyncClassSessionColumns.Designer.cs">
+      <DependentUpon>202612310000069_SyncClassSessionColumns.cs</DependentUpon>
+    </Compile>
     <Compile Include="Migrations\Configuration.cs" />
     <Compile Include="Models\ScheduleEntities.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
@@ -236,6 +240,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="Migrations\202612302159491_UpdateScheduleModel.resx">
       <DependentUpon>202612302159491_UpdateScheduleModel.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Migrations\202612310000069_SyncClassSessionColumns.resx">
+      <DependentUpon>202612310000069_SyncClassSessionColumns.cs</DependentUpon>
     </EmbeddedResource>
   </ItemGroup>
   <PropertyGroup>
