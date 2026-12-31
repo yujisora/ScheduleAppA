@@ -104,33 +104,44 @@ function normalizeGroupId(rawGroup) {
 }
 
 function extractGroupId(fullLines, items) {
-    const groupValuePattern =
-        '([A-ZÁÉÍÓÚÜÑ0-9 ._-]+?\\s*\\d{1,2}\\s*[A-Z]|(?:TI|IDGS|IGDS|IEVND|T1)\\s*\\d{1,2}\\s*[A-Z])';
+    const stopWords =
+        '(?=\\s+(?:Asignatura(?:\\s*-\\s*Profesor(?:\\s*-\\s*Aula)?)?|Profesor(?:\\s+Aula)?|Aula|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mierc(?:oles)?|Jueves|Viernes|$))';
 
     for (let i = 0; i < fullLines.length; i++) {
-        const text = fullLines[i].text;
-        const inlineMatch = text.match(
-            new RegExp(
-                `Grupo:\\s*${groupValuePattern}(?=\\s+(?:Asignatura|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rc|Jueves|Viernes|$))`,
-                'i'
-            )
+        const rawText = fullLines[i].text;
+        const normText = cleanText(stripAccents(rawText));
+
+        const inlineMatch = normText.match(
+            new RegExp(`\\bGrupo\\s*:\\s*(.+?)${stopWords}`, 'i')
         );
         if (inlineMatch) {
             const candidate = normalizeGroupId(inlineMatch[1]);
             if (candidate) return candidate;
         }
 
-        if (/^Grupo:\s*$/i.test(text) && i + 1 < fullLines.length) {
+        if (/^Grupo\s*:\s*$/i.test(normText) && i + 1 < fullLines.length) {
             const candidate = normalizeGroupId(fullLines[i + 1].text);
             if (candidate) return candidate;
         }
     }
 
-    const joined = cleanText(items.map(i => i.str).join(' '));
-    const fallback = joined.match(
-        /\b((?:TECNOLOGIAS?\s+(?:DE\s+)?INFORMACION|DESARROLLO\s+(?:GESTION(?:\s+DE)?\s+SOFTWARE)|ENTORNOS?\s+VIRTUALES(?:\s+Y)?\s+NEGOCIOS?|IDGS|IGDS|IEVND|T1[24578]|TI)\s*\d{1,2}\s*[A-Z])\b/i
+    const joined = cleanText(stripAccents(items.map(i => i.str).join(' ')));
+
+    // 1) Match known multi-word program names + grade + section
+    const longProgramMatch = joined.match(
+        /\b((?:TECNOLOGIAS?\s*(?:DE\s*)?(?:LA\s*)?INFORMACION(?:\s+E?\s*INNOVACION\s+DIGITAL)?|DESARROLLO(?:\s+Y)?\s*GESTION(?:\s+DE)?\s*SOFTWARE|ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?)\s+\d{1,2}\s*[A-Z])\b/i
     );
-    return fallback ? normalizeGroupId(fallback[1]) : '';
+    if (longProgramMatch) {
+        const candidate = normalizeGroupId(longProgramMatch[1]);
+        if (candidate) return candidate;
+    }
+
+    // 2) Match compact group codes (TI1A, IDGS9B, IGDS9B, IEVND10A, T14A, etc.)
+    // Remove IDGS, IGDS, and IEVND after 04/2027, as they are no longer used in the new curriculum.
+    const codeMatch = joined.match(
+        /\b((?:T1[24578]|TI|IDGS|IGDS|IEVND|[A-Z]{3,6})\s*\d{1,2}\s*[A-Z])\b/i
+    );
+    return codeMatch ? normalizeGroupId(codeMatch[1]) : '';
 }
 
 function getTermKeyForGroup(groupId) {
