@@ -11,16 +11,20 @@ const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
 const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set();
 
+// Robust program prefix normalization for legacy and OCR-misread cases.
+// These are used to normalize program prefixes to a canonical form for group IDs.
+// More can be added as needed to handle legacy or OCR-misread cases.
 const PROGRAM_PREFIX_MAP = [
     { re: /^TECNOLOGIAS?\s*(?:DE\s*)?(?:LA\s*)?INFORMACION(?:\s+E?\s*INNOVACION\s+DIGITAL)?$/i, code: 'TI' },
     { re: /^TI$/i, code: 'TI' },
-    { re: /^IDGS$/i, code: 'IDGS' },
-    { re: /^IGDS$/i, code: 'IGDS' },
-    { re: /^IEVND$/i, code: 'IEVND' },
-    { re: /^DESARROLLO(?:\s+Y)?\s*GESTION(?:\s+DE)?\s*SOFTWARE$/i, code: 'DGS' },
-    { re: /^ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?$/i, code: 'EVN' },
+    { re: /^IDGS$/i, code: 'IDGS' }, // Remove after 04/2027 [patch].
+    { re: /^IGDS$/i, code: 'IGDS' }, // Remove after 04/2027 [patch].
+    { re: /^IEVND$/i, code: 'IEVND' }, // Remove after 04/2027 [patch].
+    { re: /^DESARROLLO(?:\s+Y)?\s*GESTION(?:\s+DE)?\s*SOFTWARE$/i, code: 'DGS' }, // Remove after 04/2027 [patch].
+    { re: /^ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?$/i, code: 'EVN' }, // Remove after 04/2027 [patch].
 ];
 
+// Cache for known subjects catalog to avoid repeated fetches.
 let knownCatalogCache = null;
 
 function createEmptyCatalog() {
@@ -42,6 +46,8 @@ function createEmptyCatalog() {
     };
 }
 
+// Normalize program prefix from raw text to a canonical form for group IDs.
+// This handles legacy program names, OCR misreads, and common variations.
 function normalizeProgramPrefix(rawPrefix) {
     const cleaned = cleanText(stripAccents(rawPrefix || '')).toUpperCase();
     if (!cleaned) return '';
@@ -53,6 +59,7 @@ function normalizeProgramPrefix(rawPrefix) {
     const compact = cleaned.replace(/[^A-Z0-9]/g, '');
     if (/^[A-Z]{2,8}$/.test(compact)) return compact;
 
+    // Fallback: generate initials from words, ignoring common stop words.
     const initials = cleaned
         .split(/\s+/)
         .filter(w => w && !/^(DE|DEL|LA|LAS|LOS|Y|E|EN|PARA)$/i.test(w))
@@ -79,12 +86,14 @@ function normalizeGroupId(rawGroup) {
     cleaned = cleaned.replace(/^TM([A-Z])$/, 'TI1$1');
     cleaned = cleaned.replace(/^TI?([B-F])$/, 'TI1$1');
 
+    // OCR TI2A..TI2F misread as TMA, TME, TB, TIC, TD, TF.
     const match = cleaned.match(/^(.+?)\s*(\d{1,2})\s*([A-Z])$/);
     if (match) {
         const prefix = normalizeProgramPrefix(match[1]);
         if (prefix) return `${prefix}${match[2]}${match[3]}`;
     }
 
+    // Compact form: TI12A, DGS3B, EVN5C, etc.
     const compactMatch = cleaned.match(/^([A-Z]{2,8})(\d{1,2})([A-Z])$/);
     if (compactMatch) {
         const prefix = normalizeProgramPrefix(compactMatch[1]);
@@ -94,9 +103,11 @@ function normalizeGroupId(rawGroup) {
     return cleaned.replace(/[^A-Z0-9]/g, '');
 }
 
+// Extract the group ID from the full lines of text or from the raw items if necessary.
 function extractGroupId(fullLines, items) {
     const stopWords =
         '(?=\\s+(?:Asignatura(?:\\s*-\\s*Profesor(?:\\s*-\\s*Aula)?)?|Profesor(?:\\s+Aula)?|Aula|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mierc(?:oles)?|Jueves|Viernes|$))';
+    // Words to stop at when matching inline group IDs.
 
     for (let i = 0; i < fullLines.length; i++) {
         const rawText = fullLines[i].text;
@@ -118,6 +129,7 @@ function extractGroupId(fullLines, items) {
 
     const joined = cleanText(stripAccents(items.map(i => i.str).join(' ')));
 
+    // Attempt to match long program names with grade and section (e.g., "TECNOLOGIAS DE LA INFORMACION 10A").
     const longProgramMatch = joined.match(
         /\b((?:TECNOLOGIAS?\s*(?:DE\s*)?(?:LA\s*)?INFORMACION(?:\s+E?\s*INNOVACION\s+DIGITAL)?|DESARROLLO(?:\s+Y)?\s*GESTION(?:\s+DE)?\s*SOFTWARE|ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?)\s+\d{1,2}\s*[A-Z])\b/i
     );
@@ -126,13 +138,14 @@ function extractGroupId(fullLines, items) {
         if (candidate) return candidate;
     }
 
-    // Remove IDGS, IGDS, and IEVND after 04/2027 if no longer used in the curriculum.
+    // Remove IDGS, IGDS, and IEVND after 04/2027 [patch].
     const codeMatch = joined.match(
         /\b((?:T1[24578]|TIZ\d{1,2}|TI|IDGS|IGDS|IEVND|TMA|TM[A-Z]|[A-Z]{3,6})\s*\d{1,2}\s*[A-Z]|TMA)\b/i
     );
     return codeMatch ? normalizeGroupId(codeMatch[1]) : '';
 }
 
+// Determine the term key (term1, term2, ..., term10) for a given group ID.
 function getTermKeyForGroup(groupId) {
     const cleaned = normalizeGroupId(groupId);
     const m = cleaned.match(/^[A-Z]{2,8}(\d{1,2})[A-Z]$/);
@@ -143,6 +156,7 @@ function getTermKeyForGroup(groupId) {
     return null;
 }
 
+// Lookup a subject entry in the catalog by code and group ID, considering term-specific entries first.
 function lookupSubjectEntry(catalog, code, groupId) {
     if (!catalog || !code) return null;
     const termKey = getTermKeyForGroup(groupId);
@@ -152,6 +166,7 @@ function lookupSubjectEntry(catalog, code, groupId) {
     return catalog.all.get(code) || null;
 }
 
+// Load the known subjects catalog from a JSON file, caching the result for future calls.
 export async function loadKnownSubjects(url = '/Content/parser/known-subjects.json') {
     if (knownCatalogCache) return knownCatalogCache;
 
@@ -205,12 +220,15 @@ function stripAccents(text) {
     return (text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
+// Determine if a line of text is considered "noise" and should be ignored when parsing.
+// In this case, the function checks for the headers, dates, or lines with only non-word characters.
 function isNoiseLine(line) {
     return /^(Grupo:|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rcoles|Jueves|Viernes)\b/i.test(line)
         || /^\d{1,2}\/\d{1,2}\/\d{4}/.test(line)
         || /^[\W_]+$/.test(line);
 }
 
+// Check if a subject title is meaningful by ensuring it has at least 3 letters and is not considered noise.
 function hasMeaningfulSubjectTitle(name) {
     const cleaned = cleanText(name);
     if (!cleaned || isNoiseLine(cleaned)) return false;
@@ -218,10 +236,12 @@ function hasMeaningfulSubjectTitle(name) {
     return letters >= 3;
 }
 
+// Check if a cell's text indicates that it contains only a room number or is empty, which means it lacks subject or teacher information.
 function isRoomOnlyCell(cellText) {
     return /^(?:AUL(?:A)?\s*\d{1,3}|NONE)$/i.test(cleanText(cellText));
 }
 
+// Extract the room number from raw text, handling various formats and cleaning the input.
 function extractRoomNumber(raw) {
     const cleaned = cleanText(raw).toUpperCase();
     if (!cleaned || cleaned === 'NONE') return null;
@@ -231,10 +251,13 @@ function extractRoomNumber(raw) {
     return digits || null;
 }
 
+// Determine if a given time slot corresponds to the scheduled recess period (10:00 AM to 10:30 AM).
 function isRecessSlot(startTime, endTime) {
     return startTime === '10:00:00' && endTime === '10:30:00';
 }
 
+// Normalize a raw time string (e.g., "9:30") to a standardized format ("09:30:00").
+// This is done to ensure consistent time representation for parsing and comparison.
 function normalizeTime(raw) {
     const m = (raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
     if (!m) return null;
@@ -280,6 +303,7 @@ function groupItemsByRow(items, tolerance = 4) {
     return rows;
 }
 
+// Split the raw text of the teacher legend into individual entries of {id, name}.
 function splitTeacherLegendEntries(rawText) {
     const text = cleanText(rawText)
         .replace(/^Profesores:\s*/i, '')
@@ -355,6 +379,55 @@ async function renderPageToCanvas(page, scale = 3.0) {
     return canvas;
 }
 
+async function renderHeaderCropToCanvas(page, scale = 4.0, heightRatio = 0.28) {
+    const viewport = page.getViewport({ scale });
+    const cropHeight = Math.ceil(viewport.height * heightRatio);
+
+    const fullCanvas = document.createElement('canvas');
+    fullCanvas.width = viewport.width;
+    fullCanvas.height = viewport.height;
+    const fullCtx = fullCanvas.getContext('2d');
+    await page.render({ canvasContext: fullCtx, viewport }).promise;
+
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = viewport.width;
+    cropCanvas.height = cropHeight;
+    const cropCtx = cropCanvas.getContext('2d');
+    cropCtx.drawImage(
+        fullCanvas,
+        0, 0, viewport.width, cropHeight,
+        0, 0, viewport.width, cropHeight
+    );
+    return cropCanvas;
+}
+
+async function retryHeaderOcrForGroupId(page, pageNum, worker) {
+    const scales = [4.0, 5.0];
+
+    for (const scale of scales) {
+        const cropCanvas = await renderHeaderCropToCanvas(page, scale, 0.28);
+        const { data } = await worker.recognize(cropCanvas);
+        const words = data?.words || [];
+        const headerItems = words
+            .map(w => ({
+                str: cleanText(w.text),
+                transform: [1, 0, 0, 1, w.bbox?.x0 ?? 0, -(w.bbox?.y0 ?? 0)]
+            }))
+            .filter(i => i.str);
+
+        const rows = groupItemsByRow(headerItems);
+        const lines = rows.map(r => ({ y: r.y, text: cleanText(r.items.map(i => i.str).join(' ')) }));
+        const groupId = extractGroupId(lines, headerItems);
+
+        if (groupId) {
+            console.log(`[OCR HEADER RETRY] Page ${pageNum}: recovered ${groupId} at scale=${scale}`);
+            return { groupId, headerItems };
+        }
+    }
+
+    return null;
+}
+
 async function getOcrItemsForPage(page, pageNum, worker, nullReasons) {
     const msg = `Page ${pageNum}: no embedded PDF text found; using OCR fallback.`;
     console.error(`[OCR FALLBACK] ${msg}`);
@@ -388,7 +461,7 @@ async function getOcrItemsForPage(page, pageNum, worker, nullReasons) {
         .filter(i => i.str);
 }
 
-function parsePage(items, warnings, nullReasons, pageNum, catalog, usedOcr = false) {
+function parsePage(items, warnings, nullReasons, pageNum, catalog, usedOcr = false, suppressMissingGroupWarning = false) {
     const rows = groupItemsByRow(items);
     const fullLines = rows.map(r => ({
         y: r.y,
@@ -401,14 +474,16 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog, usedOcr = fal
     const groupId = extractGroupId(fullLines, items);
     if (!groupId) {
         console.log(`[page ${pageNum} debug] NO_ID (usedOcr=${usedOcr}) lines:`, fullLines.slice(0, 8).map(l => l.text));
-        warnings.push(`Page ${pageNum}: missing Group ID.`);
-        addNullReason(nullReasons, {
-            scope: 'group',
-            page: pageNum,
-            field: 'id',
-            reason: 'missing_group_id',
-            detail: 'Could not read Grupo header on page.'
-        });
+        if (!suppressMissingGroupWarning) {
+            warnings.push(`Page ${pageNum}: missing Group ID.`);
+            addNullReason(nullReasons, {
+                scope: 'group',
+                page: pageNum,
+                field: 'id',
+                reason: 'missing_group_id',
+                detail: 'Could not read Grupo header on page.'
+            });
+        }
         return null;
     }
 
@@ -788,7 +863,28 @@ export async function parseSchedulePdf(file, onProgress) {
                 onProgress(p, pdf.numPages, { usedOcr: false });
             }
 
-            const parsed = parsePage(items, warnings, nullReasons, p, catalog, usedOcr);
+            let parsed = parsePage(items, warnings, nullReasons, p, catalog, usedOcr, usedOcr && Boolean(ocrWorker));
+
+            if (!parsed && usedOcr && ocrWorker) {
+                const recovered = await retryHeaderOcrForGroupId(page, p, ocrWorker);
+                if (recovered) {
+                    const syntheticHeader = [
+                        { str: `Grupo: ${recovered.groupId}`, transform: [1, 0, 0, 1, 40, 9999] },
+                        ...items
+                    ];
+                    parsed = parsePage(syntheticHeader, warnings, nullReasons, p, catalog, usedOcr, false);
+                } else {
+                    warnings.push(`Page ${p}: missing Group ID.`);
+                    addNullReason(nullReasons, {
+                        scope: 'group',
+                        page: p,
+                        field: 'id',
+                        reason: 'missing_group_id',
+                        detail: 'Could not read Grupo header on page after OCR header retry.'
+                    });
+                }
+            }
+
             console.log(
                 parsed
                     ? `[page ${p}] OK (${usedOcr ? 'OCR' : 'TEXT'}) group=${parsed.group.id} sessions=${parsed.sessions.length}`
