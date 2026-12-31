@@ -21,28 +21,8 @@ const PROGRAM_PREFIX_MAP = [
     { re: /^ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?$/i, code: 'EVN' },
 ];
 
-// This fallback was originally added so IOT, INTE, and AWEB would still be
-// recognized (as parsing was originally done without a catalog, but rather by
-// groups of 5 - letter words).
-//
-// It was removed as an active fallback because these subjects are now mapped
-// in known-subjects.json, which is the single source of truth. Keeping the
-// hard-coded values here could hide catalog errors or cause the mappings to
-// become inconsistent.
-
-/*
-const FALLBACK_SUBJECTS = new Map([
-    ['IOT', { pdfName: 'INTERNET DE LAS COSAS', fullName: 'INTERNET DE LAS COSAS' }],
-    ['INTE', { pdfName: 'INTEGRADORA', fullName: 'INTEGRADORA' }],
-    ['AWEB', { pdfName: 'APLICACION WEB ORIENTADA', fullName: 'APLICACION WEB ORIENTADA A SERVICIOS' }]
-]);
-*/
-
 let knownCatalogCache = null;
 
-// Creates catalog, allowing to store subjects by term and by code.
-// This allows a PDF page to be easily parsed, as now it is only needed to
-// match the subjects to a specific term, not the entire catalogue.
 function createEmptyCatalog() {
     return {
         all: new Map(),
@@ -70,7 +50,6 @@ function normalizeProgramPrefix(rawPrefix) {
         if (entry.re.test(cleaned)) return entry.code;
     }
 
-    // Generic fallback for any other program code or multi-word name.
     const compact = cleaned.replace(/[^A-Z0-9]/g, '');
     if (/^[A-Z]{2,8}$/.test(compact)) return compact;
 
@@ -86,23 +65,26 @@ function normalizeGroupId(rawGroup) {
     let cleaned = cleanText(stripAccents(rawGroup || '')).toUpperCase();
     if (!cleaned) return '';
 
+    // Reject obvious OCR subject-header false positives.
+    if (/^INGLES?1?V+$/.test(cleaned)) return '';
+
     // Legacy OCR/typo fix for TI12A..TI18Z.
     cleaned = cleaned.replace(/^T1([24578][A-Z])$/, 'TI$1');
 
-    // Common OCR misread of TI1A..TI1Z as TMA / TM<section>.
-    if (cleaned === 'TMA') {
-        cleaned = 'TI1A';
-    }
-    cleaned = cleaned.replace(/^TM([A-Z])$/, 'TI1$1');
+    // OCR TI7A -> TIZ7A.
+    cleaned = cleaned.replace(/^TIZ(\d{1,2}[A-Z])$/, 'TI$1');
 
-    // Match "<Program Name or Code> <1-2 digit grade> <Section letter>".
+    // OCR TI1A..TI1F misread as TMA, TME, TB, TIC, TD, TF.
+    if (cleaned === 'TMA') cleaned = 'TI1A';
+    cleaned = cleaned.replace(/^TM([A-Z])$/, 'TI1$1');
+    cleaned = cleaned.replace(/^TI?([B-F])$/, 'TI1$1');
+
     const match = cleaned.match(/^(.+?)\s*(\d{1,2})\s*([A-Z])$/);
     if (match) {
         const prefix = normalizeProgramPrefix(match[1]);
         if (prefix) return `${prefix}${match[2]}${match[3]}`;
     }
 
-    // Match compact "<PREFIX><1-2 digit grade><Section letter>" (e.g. TI4A, IDGS9B, IGDS9B, IEVND10A).
     const compactMatch = cleaned.match(/^([A-Z]{2,8})(\d{1,2})([A-Z])$/);
     if (compactMatch) {
         const prefix = normalizeProgramPrefix(compactMatch[1]);
@@ -136,7 +118,6 @@ function extractGroupId(fullLines, items) {
 
     const joined = cleanText(stripAccents(items.map(i => i.str).join(' ')));
 
-    // 1) Match known multi-word program names + grade + section
     const longProgramMatch = joined.match(
         /\b((?:TECNOLOGIAS?\s*(?:DE\s*)?(?:LA\s*)?INFORMACION(?:\s+E?\s*INNOVACION\s+DIGITAL)?|DESARROLLO(?:\s+Y)?\s*GESTION(?:\s+DE)?\s*SOFTWARE|ENTORNOS?\s*VIRTUALES(?:\s+Y)?\s*NEGOCIOS?(?:\s+DIGITALES)?)\s+\d{1,2}\s*[A-Z])\b/i
     );
@@ -145,10 +126,9 @@ function extractGroupId(fullLines, items) {
         if (candidate) return candidate;
     }
 
-    // 2) Match compact group codes (TI1A, IDGS9B, IGDS9B, IEVND10A, T14A, TMA, etc.)
-    // Remove IDGS, IGDS, and IEVND after 04/2027, as they are no longer used in the new curriculum.
+    // Remove IDGS, IGDS, and IEVND after 04/2027 if no longer used in the curriculum.
     const codeMatch = joined.match(
-        /\b((?:T1[24578]|TI|IDGS|IGDS|IEVND|TMA|TM[A-Z]|[A-Z]{3,6})\s*\d{1,2}\s*[A-Z]|TMA)\b/i
+        /\b((?:T1[24578]|TIZ\d{1,2}|TI|IDGS|IGDS|IEVND|TMA|TM[A-Z]|[A-Z]{3,6})\s*\d{1,2}\s*[A-Z]|TMA)\b/i
     );
     return codeMatch ? normalizeGroupId(codeMatch[1]) : '';
 }
@@ -242,7 +222,6 @@ function isRoomOnlyCell(cellText) {
     return /^(?:AUL(?:A)?\s*\d{1,3}|NONE)$/i.test(cleanText(cellText));
 }
 
-// Extract only the numeric part of a room label (for example, "AUL12" -> "12").
 function extractRoomNumber(raw) {
     const cleaned = cleanText(raw).toUpperCase();
     if (!cleaned || cleaned === 'NONE') return null;
@@ -301,7 +280,6 @@ function groupItemsByRow(items, tolerance = 4) {
     return rows;
 }
 
-// Split the raw text of the teacher legend into multiple {id, name} entries.
 function splitTeacherLegendEntries(rawText) {
     const text = cleanText(rawText)
         .replace(/^Profesores:\s*/i, '')
@@ -325,7 +303,6 @@ function splitTeacherLegendEntries(rawText) {
     return entries;
 }
 
-// Split a single line of the subject legend into multiple {code, name} entries.
 function splitSubjectLegendLine(line) {
     const normalizedForMatch = stripAccents(line).toUpperCase();
     const matches = [...normalizedForMatch.matchAll(SUBJECT_CODE_TOKEN_RE)];
@@ -345,7 +322,6 @@ function splitSubjectLegendLine(line) {
     return results;
 }
 
-// Determine the horizontal bands for subject legend columns based on the positions of "Asignaturas:" headers.
 function getSubjectColumnBands(items, legendTopY, legendBottomY) {
     const headers = items
         .filter(i => /^Asignaturas:/i.test(cleanText(i.str)))
@@ -379,10 +355,9 @@ async function renderPageToCanvas(page, scale = 3.0) {
     return canvas;
 }
 
-async function getOcrItemsForPage(page, pageNum, worker, warnings, nullReasons) {
+async function getOcrItemsForPage(page, pageNum, worker, nullReasons) {
     const msg = `Page ${pageNum}: no embedded PDF text found; using OCR fallback.`;
     console.error(`[OCR FALLBACK] ${msg}`);
-    warnings.push(msg);
     addNullReason(nullReasons, {
         scope: 'page',
         page: pageNum,
@@ -413,7 +388,6 @@ async function getOcrItemsForPage(page, pageNum, worker, warnings, nullReasons) 
         .filter(i => i.str);
 }
 
-// Parse a single PDF page and extract the schedule information.
 function parsePage(items, warnings, nullReasons, pageNum, catalog, usedOcr = false) {
     const rows = groupItemsByRow(items);
     const fullLines = rows.map(r => ({
@@ -774,7 +748,6 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog, usedOcr = fal
     };
 }
 
-// Parse the entire schedule PDF and extract all groups, teachers, subjects, and sessions.
 export async function parseSchedulePdf(file, onProgress) {
     const catalog = await loadKnownSubjects();
     const buffer = await file.arrayBuffer();
@@ -791,7 +764,6 @@ export async function parseSchedulePdf(file, onProgress) {
 
     try {
         for (let p = 1; p <= pdf.numPages; p++) {
-            if (onProgress) onProgress(p, pdf.numPages);
             const page = await pdf.getPage(p);
             const content = await page.getTextContent();
             let items = content.items || [];
@@ -799,6 +771,7 @@ export async function parseSchedulePdf(file, onProgress) {
 
             if (items.length === 0) {
                 usedOcr = true;
+                if (onProgress) onProgress(p, pdf.numPages, { usedOcr: true });
                 if (!ocrWorker) {
                     if (typeof createWorker !== 'function') {
                         throw new Error('Tesseract createWorker could not be resolved from ESM bundle.');
@@ -810,7 +783,9 @@ export async function parseSchedulePdf(file, onProgress) {
                         preserve_interword_spaces: '1'
                     });
                 }
-                items = await getOcrItemsForPage(page, p, ocrWorker, warnings, nullReasons);
+                items = await getOcrItemsForPage(page, p, ocrWorker, nullReasons);
+            } else if (onProgress) {
+                onProgress(p, pdf.numPages, { usedOcr: false });
             }
 
             const parsed = parsePage(items, warnings, nullReasons, p, catalog, usedOcr);

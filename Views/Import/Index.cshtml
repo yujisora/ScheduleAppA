@@ -42,8 +42,10 @@
         statusText.textContent = 'Reading PDF pages...';
 
         try {
-            parsedSchedule = await parseSchedulePdf(file, (done, total) => {
-                statusText.textContent = `Parsing page ${done} of ${total}...`;
+            parsedSchedule = await parseSchedulePdf(file, (done, total, meta) => {
+                statusText.textContent = meta?.usedOcr
+                    ? `Parsing page ${done} of ${total} [using OCR]`
+                    : `Parsing page ${done} of ${total}...`;
             });
 
             console.log({
