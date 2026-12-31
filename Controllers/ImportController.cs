@@ -85,8 +85,8 @@ namespace ScheduleApp.Controllers
 
             var roomCodes = dto.Sessions
                 .Select(s => NormalizeRoomCode(s.Room))
-                .Where(r => r.Length >= 2 && r.Any(char.IsLetterOrDigit))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(r => r.Length >= 1 && r.All(char.IsDigit))
+                .Distinct(StringComparer.Ordinal)
                 .ToList();
 
             int importedCount = 0;
@@ -121,7 +121,6 @@ namespace ScheduleApp.Controllers
                 using (var db = new ScheduleDbContext())
                 using (var tx = db.Database.BeginTransaction())
                 {
-                    // 1. Upsert period
                     var period = db.Periods.Find(periodId);
                     if (period == null)
                     {
@@ -133,7 +132,6 @@ namespace ScheduleApp.Controllers
                         period.Name = Truncate(periodName, 60);
                     }
 
-                    // 2. Upsert teachers
                     var existingTeachers = db.Teachers.ToDictionary(t => t.Id);
                     foreach (var t in dto.Teachers ?? new List<TeacherImportDto>())
                     {
@@ -154,7 +152,6 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
-                    // 3. Upsert subjects
                     var existingSubjects = db.Subjects.ToDictionary(s => s.Code, StringComparer.OrdinalIgnoreCase);
                     foreach (var sub in dto.Subjects ?? new List<SubjectImportDto>())
                     {
@@ -177,10 +174,9 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
-                    // 4. Upsert rooms
                     var existingRooms = new HashSet<string>(
                         db.Rooms.Select(r => r.Code).ToList(),
-                        StringComparer.OrdinalIgnoreCase);
+                        StringComparer.Ordinal);
 
                     foreach (string code in roomCodes)
                     {
@@ -191,14 +187,13 @@ namespace ScheduleApp.Controllers
                         }
                     }
 
-                    const string fallbackRoom = "NONE";
+                    const string fallbackRoom = "0";
                     if (!existingRooms.Contains(fallbackRoom))
                     {
                         db.Rooms.Add(new Room { Code = fallbackRoom });
                         existingRooms.Add(fallbackRoom);
                     }
 
-                    // 5. Upsert groups safely (no history deletion)
                     var groupMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var g in dto.Groups ?? new List<GroupImportDto>())
                     {
@@ -253,7 +248,6 @@ namespace ScheduleApp.Controllers
 
                     db.SaveChanges();
 
-                    // 6. Composite-key upsert for full-grid sessions (ASSIGNED, NEEDS_REVIEW, EMPTY, RECESS)
                     var existingSessions = db.ClassSessions
                         .Where(x => x.PeriodId == periodId && targetGroups.Contains(x.GroupId))
                         .ToList()
@@ -594,8 +588,11 @@ namespace ScheduleApp.Controllers
         private static string NormalizeRoomCode(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-            string collapsed = Regex.Replace(raw.Trim().ToUpperInvariant(), @"\s+", string.Empty);
-            return Truncate(collapsed, 10);
+            var match = Regex.Match(raw.Trim().ToUpperInvariant(), @"(?:AUL(?:A)?\s*|A)?(\d{1,3})");
+            string digits = match.Success
+                ? match.Groups[1].Value
+                : Regex.Replace(raw.Trim(), @"\D+", string.Empty);
+            return Truncate(digits, 10);
         }
 
         private static string ResolvePeriodId(string explicitId, string periodName)

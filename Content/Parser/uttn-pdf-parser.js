@@ -143,6 +143,16 @@ function isRoomOnlyCell(cellText) {
     return /^(?:AUL(?:A)?\s*\d{1,3}|NONE)$/i.test(cleanText(cellText));
 }
 
+// Extract only the numeric part of a room label (for example, "AUL12" -> "12").
+function extractRoomNumber(raw) {
+    const cleaned = cleanText(raw).toUpperCase();
+    if (!cleaned || cleaned === 'NONE') return null;
+    const match = cleaned.match(/\b(?:AUL(?:A)?\s*|A)?(\d{1,3})\b/);
+    if (match) return match[1];
+    const digits = cleaned.replace(/\D+/g, '');
+    return digits || null;
+}
+
 function isRecessSlot(startTime, endTime) {
     return startTime === '10:00:00' && endTime === '10:30:00';
 }
@@ -462,7 +472,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
                 );
 
                 const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3}|A\d{2})\b/i);
-                const room = roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : null;
+                const room = roomMatch ? extractRoomNumber(roomMatch[1]) : null;
 
                 if (isRecessSlot(startTime, endTime)) {
                     sessions.push({
@@ -708,7 +718,7 @@ export async function parseSchedulePdf(file, onProgress) {
                 ...s,
                 subjectCode: (isRecess || isEmpty) ? '' : code,
                 teacherId: validTeacher ? s.teacherId : null,
-                room: s.room || null,
+                room: extractRoomNumber(s.room),
                 status: isRecess ? 'RECESS' : (isEmpty ? 'EMPTY' : (s.status || 'NEEDS_REVIEW'))
             });
         }
