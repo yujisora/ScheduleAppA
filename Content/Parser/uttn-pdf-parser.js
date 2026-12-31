@@ -3,9 +3,15 @@ import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build
 pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const SUBJECT_CODE_RE = /^(?:INGL\d+|PRIN\d+|[A-Z]{5})$/;
-const SUBJECT_CODE_TOKEN_RE = /\b(?:INGL\d+|PRIN\d+|[A-Z]{5})\b/g;
+const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|PRIN\\d+|IOT|INTE|[A-Z]{5})';
+const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
+const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set(['BDAVA']);
+
+const FALLBACK_SUBJECTS = new Map([
+    ['IOT', 'INTERNET DE LAS COSAS'],
+    ['INTE', 'INTEGRADORA']
+]);
 
 function cleanText(text) {
     return (text || '').replace(/\s+/g, ' ').trim();
@@ -19,6 +25,10 @@ function isNoiseLine(line) {
     return /^(Grupo:|Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rcoles|Jueves|Viernes)\b/i.test(line)
         || /^\d{1,2}\/\d{1,2}\/\d{4}/.test(line)
         || /^[\W_]+$/.test(line);
+}
+
+function isRoomOnlyCell(cellText) {
+    return /^(?:AUL(?:A)?\s*\d{1,3}|NONE)$/i.test(cleanText(cellText));
 }
 
 function normalizeTime(raw) {
@@ -78,14 +88,13 @@ function splitTeacherLegendEntries(rawText) {
 
 function splitSubjectLegendLine(line) {
     const normalizedForMatch = stripAccents(line).toUpperCase();
-    const codePattern = /\b(INGL\d+|PRIN\d+|[A-Z]{5})\b/g;
-    const matches = [...normalizedForMatch.matchAll(codePattern)];
+    const matches = [...normalizedForMatch.matchAll(SUBJECT_CODE_TOKEN_RE)];
     if (matches.length === 0) return [];
 
     const results = [];
     for (let i = 0; i < matches.length; i++) {
         const start = matches[i].index;
-        const code = normalizeSubjectCode(matches[i][1]);
+        const code = normalizeSubjectCode(matches[i][0]);
         const nextStart = i + 1 < matches.length ? matches[i + 1].index : line.length;
         const rawSlice = line.slice(start + matches[i][0].length, nextStart);
         const name = cleanText(rawSlice.replace(/^[\s:\-–—]+/, ''));
@@ -127,7 +136,7 @@ function parsePage(items, warnings, pageNum) {
     }));
 
     // Period header
-    const periodLine = fullLines.find(l => /SEPTIEMBRE|ENERO|MAYO/i.test(l.text));
+    const periodLine = fullLines.find(l => /SEPTIEMBRE|ENERO|MAYO|ABRIL/i.test(l.text));
     const period = periodLine ? periodLine.text : 'SEPTIEMBRE DICIEMBRE 2026';
 
     // Group ID
@@ -311,7 +320,7 @@ function parsePage(items, warnings, pageNum) {
                 const roomMatch = cellText.match(/\b(AUL(?:A)?\s*\d{1,3})\b/i);
                 const room = roomMatch ? roomMatch[1].replace(/\s+/g, '').toUpperCase() : null;
 
-                if (!cellText) {
+                if (!cellText || isRoomOnlyCell(cellText)) {
                     sessions.push({
                         groupId,
                         dayOfWeek: day,
@@ -343,9 +352,12 @@ function parsePage(items, warnings, pageNum) {
 
                 const subjectCode = hasIgnoredOnly
                     ? null
-                    : (validTokens.find(tok => legendCodes.has(tok)) || validTokens[0] || null);
+                    : (validTokens.find(tok => legendCodes.has(tok) || FALLBACK_SUBJECTS.has(tok)) || validTokens[0] || null);
 
-                const status = (subjectCode !== null && teacherId !== null && legendCodes.has(subjectCode))
+                const isKnownSubject = subjectCode !== null &&
+                    (legendCodes.has(subjectCode) || FALLBACK_SUBJECTS.has(subjectCode));
+
+                const status = (isKnownSubject && teacherId !== null)
                     ? 'ASSIGNED'
                     : 'NEEDS_REVIEW';
 
@@ -421,7 +433,7 @@ export async function parseSchedulePdf(file, onProgress) {
             }
         }
 
-        // Subjects: require valid code (5 letters, INGL[X], or PRIN[X]) and non-empty name; keep longest name
+        // Subjects: require valid code (5 letters, INGL[X], PRIN[X], IOT, or INTE) and non-empty name
         for (const sub of parsed.subjects) {
             const code = normalizeSubjectCode(sub.code);
             if (!code || !sub.name) continue;
@@ -438,6 +450,10 @@ export async function parseSchedulePdf(file, onProgress) {
             const isEmpty = s.status === 'EMPTY' || s.subjectCode === '';
             const code = isEmpty ? '' : normalizeSubjectCode(s.subjectCode);
             const validTeacher = Number.isInteger(s.teacherId) && s.teacherId > 0 && s.teacherId <= 999;
+
+            if (!isEmpty && code && FALLBACK_SUBJECTS.has(code) && !subjectsMap.has(code)) {
+                subjectsMap.set(code, { code, name: FALLBACK_SUBJECTS.get(code) });
+            }
 
             sessions.push({
                 ...s,
