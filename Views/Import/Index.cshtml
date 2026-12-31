@@ -46,6 +46,17 @@
                 statusText.textContent = `Parsing page ${done} of ${total}...`;
             });
 
+            console.log({
+                file: file.name,
+                groups: (parsedSchedule.groups || []).map(g => g.id),
+                sessionCount: (parsedSchedule.sessions || []).length,
+                warnings: parsedSchedule.warnings,
+                nullReasonsByReason: (parsedSchedule.nullReasons || []).reduce((acc, r) => {
+                    acc[r.reason] = (acc[r.reason] || 0) + 1;
+                    return acc;
+                }, {}),
+            });
+
             const explicitPeriodId = periodInput.value.trim();
             if (explicitPeriodId) {
                 parsedSchedule.periodId = explicitPeriodId;
