@@ -8,23 +8,28 @@ const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
 const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set();
 
-// This fallback was originally added so IOT, INTE, and AWEB could still be
-// recognized when known-subjects.json was missing, failed to load, or did not
-// contain those entries.
+// This fallback was originally added so IOT, INTE, and AWEB would still be
+// recognized (as parsing was originally done without a catalog, but rather by
+// groups of 5 - letter words).
 //
 // It was removed as an active fallback because these subjects are now mapped
 // in known-subjects.json, which is the single source of truth. Keeping the
 // hard-coded values here could hide catalog errors or cause the mappings to
 // become inconsistent.
-//
-// const FALLBACK_SUBJECTS = new Map([
-//     ['IOT', { pdfName: 'INTERNET DE LAS COSAS', fullName: 'INTERNET DE LAS COSAS' }],
-//     ['INTE', { pdfName: 'INTEGRADORA', fullName: 'INTEGRADORA' }],
-//     ['AWEB', { pdfName: 'APLICACION WEB ORIENTADA', fullName: 'APLICACION WEB ORIENTADA A SERVICIOS' }]
-// ]);
+
+/*
+const FALLBACK_SUBJECTS = new Map([
+    ['IOT', { pdfName: 'INTERNET DE LAS COSAS', fullName: 'INTERNET DE LAS COSAS' }],
+    ['INTE', { pdfName: 'INTEGRADORA', fullName: 'INTEGRADORA' }],
+    ['AWEB', { pdfName: 'APLICACION WEB ORIENTADA', fullName: 'APLICACION WEB ORIENTADA A SERVICIOS' }]
+]);
+*/
 
 let knownCatalogCache = null;
 
+// Creates catalog, allowing to store subjects by term and by code.
+// This allows a PDF page to be easily parsed, as now it is only needed to
+// match the subjects to a specific term, not the entire catalogue.
 function createEmptyCatalog() {
     return {
         all: new Map(),
@@ -34,11 +39,13 @@ function createEmptyCatalog() {
             term3: new Map(),
             term4: new Map(),
             term5: new Map(),
+            // Term 6 intentionally omitted [Estadías TSU].
             term7: new Map(),
             term8: new Map(),
             term9: new Map(),
-            term10: new Map()
-        }
+            term10: new Map(),
+            // Term 11 intentionally omitted [Estadías Ingeniería].
+        },
     };
 }
 
@@ -185,6 +192,7 @@ function groupItemsByRow(items, tolerance = 4) {
     return rows;
 }
 
+// Split the raw text of the teacher legend into multiple {id, name} entries.
 function splitTeacherLegendEntries(rawText) {
     const text = cleanText(rawText)
         .replace(/^Profesores:\s*/i, '')
@@ -208,6 +216,7 @@ function splitTeacherLegendEntries(rawText) {
     return entries;
 }
 
+// Split a single line of the subject legend into multiple {code, name} entries.
 function splitSubjectLegendLine(line) {
     const normalizedForMatch = stripAccents(line).toUpperCase();
     const matches = [...normalizedForMatch.matchAll(SUBJECT_CODE_TOKEN_RE)];
@@ -227,6 +236,7 @@ function splitSubjectLegendLine(line) {
     return results;
 }
 
+// Determine the horizontal bands for subject legend columns based on the positions of "Asignaturas:" headers.
 function getSubjectColumnBands(items, legendTopY, legendBottomY) {
     const headers = items
         .filter(i => /^Asignaturas:/i.test(cleanText(i.str)))
@@ -250,6 +260,7 @@ function getSubjectColumnBands(items, legendTopY, legendBottomY) {
     ];
 }
 
+// Parse a single PDF page and extract the schedule information.
 function parsePage(items, warnings, nullReasons, pageNum, catalog) {
     const rows = groupItemsByRow(items);
     const fullLines = rows.map(r => ({
@@ -616,6 +627,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
     };
 }
 
+// Parse the entire schedule PDF and extract all groups, teachers, subjects, and sessions.
 export async function parseSchedulePdf(file, onProgress) {
     const catalog = await loadKnownSubjects();
     const buffer = await file.arrayBuffer();
