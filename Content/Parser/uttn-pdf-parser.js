@@ -4,8 +4,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc =
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
 const SUBJECT_CODE_PATTERN = '(?:INGL\\d+|PRIN\\d+|IOT|AWEB|INTE|[A-Z]{5})';
-const SUBJECT_CODE_RE = new RegExp(`^${SUBJECT_CODE_PATTERN}$`);
-const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${SUBJECT_CODE_PATTERN}\\b`, 'g');
+const SUBJECT_CODE_RE = new RegExp(`^ ${ SUBJECT_CODE_PATTERN } $`);
+const SUBJECT_CODE_TOKEN_RE = new RegExp(`\\b${ SUBJECT_CODE_PATTERN } \\b`, 'g');
 const IGNORED_SUBJECT_CODES = new Set();
 
 // This fallback was originally added so IOT, INTE, and AWEB would still be
@@ -49,13 +49,56 @@ function createEmptyCatalog() {
     };
 }
 
+function normalizeGroupId(rawGroup) {
+    let cleaned = cleanText(stripAccents(rawGroup || '')).toUpperCase();
+    if (!cleaned) return '';
+
+    cleaned = cleaned.replace(/^T1([24578][A-Z])$/, 'TI$1');
+
+    const longMatch = cleaned.match(/^TECNOLOGIAS?\s*INFORMACION\s*(\d{1,2})\s*([A-Z])$/);
+    if (longMatch) {
+        return `TI${ longMatch[1] }${ longMatch[2] } `;
+    }
+
+    const shortMatch = cleaned.match(/^TI\s*(\d{1,2})\s*([A-Z])$/);
+    if (shortMatch) {
+        return `TI${ shortMatch[1] }${ shortMatch[2] } `;
+    }
+
+    return cleaned.replace(/\s+/g, '');
+}
+
+function extractGroupId(fullLines, items) {
+    for (let i = 0; i < fullLines.length; i++) {
+        const text = fullLines[i].text;
+        const inlineMatch = text.match(
+            /Grupo:\s*(.+?)(?=\s+(?:Tutor:|Profesores:|Asignaturas:|Lunes|Martes|Mi[eé]rc|Jueves|Viernes|$))/i
+        );
+        if (inlineMatch) {
+            const candidate = normalizeGroupId(inlineMatch[1]);
+            if (candidate) return candidate;
+        }
+
+        if (/^Grupo:\s*$/i.test(text) && i + 1 < fullLines.length) {
+            const candidate = normalizeGroupId(fullLines[i + 1].text);
+            if (candidate) return candidate;
+        }
+    }
+
+    const joined = cleanText(items.map(i => i.str).join(' '));
+    const fallback = joined.match(
+        /\b((?:TECNOLOGIAS?\s*INFORMACION\s*\d{1,2}\s*[A-Z]|T1[24578][A-Z]|TI\s*\d{1,2}\s*[A-Z]))\b/i
+    );
+    return fallback ? normalizeGroupId(fallback[1]) : '';
+}
+
 function getTermKeyForGroup(groupId) {
-    const cleaned = (groupId || '').toUpperCase().replace(/\s+/g, '');
+    const cleaned = normalizeGroupId(groupId);
     const m = cleaned.match(/^(?:TI|TECNOLOGIASINFORMACION)(\d{1,2})[A-Z]$/);
     if (!m) return null;
     const grade = parseInt(m[1], 10);
     if (grade === 6) return null;
-    if (grade >= 1 && grade <= 10) return `term${grade}`;
+    if (grade >= 1 && grade <= 10) return `term${ grade } `;
     return null;
 }
 
@@ -115,7 +158,9 @@ export async function loadKnownSubjects(url = '/Content/parser/known-subjects.js
 
 // Patch: remove once there are only TI groups (May 2027)
 function isTiGroup(groupId) {
-    return /^(?:TI|TECNOLOGIASINFORMACION)/i.test((groupId || '').replace(/\s+/g, ''));
+    const normalized = normalizeGroupId(groupId);
+    return /^TI\d{1,2}[A-Z]$/i.test(normalized)
+        || /^(?:TI|TECNOLOGIASINFORMACION)/i.test((groupId || '').replace(/\s+/g, ''));
 }
 
 function cleanText(text) {
@@ -161,7 +206,7 @@ function normalizeTime(raw) {
     const m = (raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
     if (!m) return null;
     const h = m[1].padStart(2, '0');
-    return `${h}:${m[2]}:00`;
+    return `${ h }:${ m[2] }:00`;
 }
 
 function normalizeSubjectCode(raw) {
@@ -281,16 +326,9 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
     const periodLine = fullLines.find(l => /SEPTIEMBRE|ENERO|MAYO|ABRIL/i.test(l.text));
     const period = periodLine ? periodLine.text : 'ENERO - ABRIL 2027';
 
-    let groupId = '';
-    for (const l of fullLines) {
-        const m = l.text.match(/Grupo:\s*([A-Z0-9 ]+)/i);
-        if (m) {
-            groupId = cleanText(m[1]).toUpperCase();
-            break;
-        }
-    }
+    const groupId = extractGroupId(fullLines, items);
     if (!groupId) {
-        warnings.push(`Page ${pageNum}: missing Group ID.`);
+        warnings.push(`Page ${ pageNum }: missing Group ID.`);
         addNullReason(nullReasons, {
             scope: 'group',
             page: pageNum,
@@ -435,7 +473,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
                     }
                     currentSubject = entries[entries.length - 1];
                 } else if (currentSubject && !lookupSubjectEntry(catalog, currentSubject.code, groupId) && line.length <= 60) {
-                    currentSubject.name = cleanText(`${currentSubject.name} ${line}`);
+                    currentSubject.name = cleanText(`${ currentSubject.name } ${ line } `);
                 }
             }
         }
@@ -560,7 +598,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
                         startTime,
                         field: 'subjectCode',
                         reason: 'subject_not_in_catalog',
-                        detail: `${subjectCode} (${cellText})`
+                        detail: `${ subjectCode } (${ cellText })`
                     });
                 }
 
@@ -596,7 +634,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
         }
     } else {
         warnings.push(
-            `Page ${pageNum} (${groupId}): grid mismatch (days=${dayAnchors.length}, times=${timeSlots.length}).`
+            `Page ${ pageNum } (${ groupId }): grid mismatch(days = ${ dayAnchors.length }, times = ${ timeSlots.length }).`
         );
         addNullReason(nullReasons, {
             scope: 'page',
@@ -604,7 +642,7 @@ function parsePage(items, warnings, nullReasons, pageNum, catalog) {
             groupId,
             field: 'sessions',
             reason: 'grid_mismatch',
-            detail: `days=${dayAnchors.length}, times=${timeSlots.length}`
+            detail: `days = ${ dayAnchors.length }, times = ${ timeSlots.length } `
         });
     }
 
